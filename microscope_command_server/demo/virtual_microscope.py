@@ -669,6 +669,30 @@ class VirtualSlide:
         img += rng.normal(0.0, 2.0, img.shape)
         return np.clip(img, 0.0, 255.0).astype(np.uint8)
 
+    def overview(self, pixel_size_um: float = 20.0, supersample: int = 5) -> np.ndarray:
+        """The whole slide in focus as an RGB uint8 image, for the Stage Map.
+
+        Pixel ``(row, col)`` covers stage X from ``-half_x_um + col * pixel_size_um`` and stage Y
+        from ``-half_y_um + row * pixel_size_um``, one ``pixel_size_um`` wide: columns run along
+        +X and rows along +Y in stage coordinates, whatever the camera or stage polarity. Each
+        pixel is the mean of ``supersample`` x ``supersample`` samples, so nuclei and fibres
+        average into the local colour instead of aliasing. No defocus, noise or exposure: it is
+        a map of the specimen, not a camera frame.
+        """
+        fine = pixel_size_um / supersample
+        width = int(round(2 * self.half_x_um / pixel_size_um))
+        height = int(round(2 * self.half_y_um / pixel_size_um))
+        xs = -self.half_x_um + (np.arange(width * supersample) + 0.5) * fine
+        out = np.empty((height, width, 3), dtype=np.uint8)
+        rows_per_strip = 25
+        for r0 in range(0, height, rows_per_strip):
+            r1 = min(height, r0 + rows_per_strip)
+            ys = -self.half_y_um + (np.arange(r0 * supersample, r1 * supersample) + 0.5) * fine
+            rgb = self._colour(self._structure(xs, ys))
+            rgb = rgb.reshape(r1 - r0, supersample, width, supersample, 3).mean(axis=(1, 3))
+            out[r0:r1] = np.clip(rgb, 0.0, 255.0).astype(np.uint8)
+        return out
+
     def specimen_maps(
         self, x_um: float, y_um: float, width_px: int, height_px: int, pixel_size_um: float
     ) -> Dict[str, np.ndarray]:

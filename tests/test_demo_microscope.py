@@ -954,3 +954,16 @@ class TestGetCapBitDepth:
         assert _significant_bits(mm_hardware) == 8
         mm_hardware.apply_mode_setup("lcpolscope_10x")
         assert _significant_bits(mm_hardware) == 12, "12 bits in a 16-bit buffer"
+
+
+def test_overview_covers_the_slide_in_stage_coordinates():
+    """The Stage Map overview: one pixel per pixel_size_um, columns along +X from -half_x."""
+    from microscope_command_server.demo.virtual_microscope import VirtualSlide
+
+    slide = VirtualSlide()
+    image = slide.overview(pixel_size_um=2000.0, supersample=2)
+    assert image.shape == (10, 20, 3)
+    assert image.dtype == np.uint8
+    # The size follows the pixel size: 40 x 20 mm at 4 mm per pixel.
+    small = slide.overview(pixel_size_um=4000.0, supersample=1)
+    assert small.shape == (5, 10, 3)
