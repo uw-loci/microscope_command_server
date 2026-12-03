@@ -257,6 +257,56 @@ def test_tile_glass_shifts_the_reference_curve_to_the_scanned_area():
     assert np.hypot(px, py)[0] == pytest.approx(0.65, abs=0.01)
 
 
+def _spot_and_scan_with_a_changing_gap(**settings):
+    """Spot flat at 0.4 nm along 15 deg; the scan's tissue-free areas read 0.5 nm above it for
+    the first hour and 0.5 nm below it for the second (MH_384 2026-11-20 had a gap from ~1 nm to
+    ~0.1 nm and back)."""
+    log = DriftLog(
+        settings=DriftSettings(tile_glass=True, reference_interval_min=10, **settings),
+        background_time=0.0,
+    )
+    for t in range(5, 125, 10):
+        log.add_reference(t * 60.0, *_vec(0.4, 15.0), 4096)
+    for i, t in enumerate(np.arange(6, 120, 2.0)):
+        gap = 0.5 if t < 60 else -0.5
+        log.add_tile(f"{i}.tif", t * 60.0, {}, (*_vec(0.4 + gap, 15.0), 1000, 0.5))
+    return log
+
+
+def test_the_gap_between_spot_and_scan_follows_the_scan():
+    assert (
+        fit_drift_model(_spot_and_scan_with_a_changing_gap()).detail["offset_bandwidth_min"] == 30.0
+    )
+    # 10 min window, checked 40 min either side of the step, so the two halves do not blend
+    model = fit_drift_model(_spot_and_scan_with_a_changing_gap(offset_bandwidth_min=10))
+    px, py = model.predict(np.array([20.0, 100.0]) * 60)
+    # what the scan read there: 0.9 nm, then -0.1 nm along 15 deg
+    along = px * np.cos(np.radians(30)) + py * np.sin(np.radians(30))
+    np.testing.assert_allclose(along, [0.9, -0.1], atol=0.05)
+
+
+def test_a_zero_bandwidth_keeps_one_fixed_gap():
+    model = fit_drift_model(_spot_and_scan_with_a_changing_gap(offset_bandwidth_min=0))
+    px, py = model.predict(np.array([20.0, 100.0]) * 60)
+    np.testing.assert_allclose(px, px[0])  # same correction early and late
+    assert "fixed" in model.kind
+
+
+def test_the_gap_is_held_after_the_last_tissue_free_tile():
+    log = _spot_and_scan_with_a_changing_gap()
+    for t in range(125, 245, 10):  # two more hours of spot visits, no tissue-free tiles
+        log.add_reference(t * 60.0, *_vec(0.4, 15.0), 4096)
+    px, py = fit_drift_model(log).predict(np.array([240.0]) * 60)
+    # held at what the last tissue-free tiles read: 0.4 - 0.5 = -0.1 nm along 15 deg
+    along = px * np.cos(np.radians(30)) + py * np.sin(np.radians(30))
+    assert along[0] == pytest.approx(-0.1, abs=0.03)
+
+
+def test_a_negative_bandwidth_is_refused():
+    with pytest.raises(ValueError, match="offset_bandwidth_min"):
+        drift_settings({"drift_correction": {"tile_glass": True, "offset_bandwidth_min": -1}})
+
+
 def test_no_model_from_too_little():
     log = _log_with_glass([5, 6], 0.01)
     assert fit_drift_model(log) is None

@@ -28,9 +28,9 @@ C. After the last tile, the leftover is modeled against time and removed from co
 
 The model: with reference visits, linear interpolation between them (anchored at zero at the
 moment the background was taken, where the leftover is zero by construction); with tile glass
-as well, the reference curve is shifted by the median difference between the tile glass and
-the curve, because the background spot and the scanned area need not read the same (they
-differed by 0.2-0.3 nm on 2026-11-17). With tile glass alone, a local linear fit in time
+as well, the reference curve is shifted by the difference between the tile glass and the curve,
+because the background spot and the scanned area need not read the same; that difference is a
+Gaussian-weighted average over ``offset_bandwidth_min`` (0 = one fixed median for the run). With tile glass alone, a local linear fit in time
 (Gaussian weights, ``time_bandwidth_min``), held constant before the first and after the last
 glass tile.
 
@@ -83,6 +83,9 @@ class DriftSettings:
     glass_max_local_sd: float = 0.02
     min_glass_fraction: float = 0.02
     time_bandwidth_min: float = 5.0
+    #: Width (min) of the Gaussian over which the gap between the background spot and the scan's
+    #: tissue-free areas is averaged at each moment; 0 = one fixed gap (the median) for the run.
+    offset_bandwidth_min: float = 30.0
 
     @property
     def enabled(self) -> bool:
@@ -132,6 +135,7 @@ def drift_settings(reconstruction_cfg) -> Optional[DriftSettings]:
         "glass_max_local_sd",
         "min_glass_fraction",
         "time_bandwidth_min",
+        "offset_bandwidth_min",
     ):
         if key in block and block[key] is not None:
             kwargs[key] = float(block[key])
@@ -148,6 +152,8 @@ def drift_settings(reconstruction_cfg) -> Optional[DriftSettings]:
         raise ValueError("min_glass_fraction must be in (0, 1]")
     if s.time_bandwidth_min <= 0:
         raise ValueError("time_bandwidth_min must be positive")
+    if s.offset_bandwidth_min < 0:
+        raise ValueError("offset_bandwidth_min must be 0 (one fixed gap) or a number of minutes")
     return s if s.enabled else None
 
 
@@ -416,21 +422,47 @@ def fit_drift_model(log: DriftLog) -> Optional[DriftModel]:
             vx_ref = [0.0] + vx_ref
             vy_ref = [0.0] + vy_ref
         t_ref, vx_ref, vy_ref = (np.asarray(a, float) for a in (t_ref, vx_ref, vy_ref))
-        off_x = off_y = 0.0
+
+        def ref_at(tq):
+            return np.interp(tq, t_ref, vx_ref), np.interp(tq, t_ref, vy_ref)
+
+        fixed = (0.0, 0.0)
+        offset_at = None
+        bw_min = s.offset_bandwidth_min
         if len(glass) >= 3:
             tg = np.array([g["time"] for g in glass])
-            off_x = float(
-                np.median(np.array([g["vx"] for g in glass]) - np.interp(tg, t_ref, vx_ref))
-            )
-            off_y = float(
-                np.median(np.array([g["vy"] for g in glass]) - np.interp(tg, t_ref, vy_ref))
-            )
+            rx, ry = ref_at(tg)
+            dx = np.array([g["vx"] for g in glass]) - rx
+            dy = np.array([g["vy"] for g in glass]) - ry
+            fixed = (float(np.median(dx)), float(np.median(dy)))
+            if bw_min > 0:
+                bw = bw_min * 60.0
+
+                def offset_at(tq):
+                    """Gaussian-weighted mean gap at each time; past the last tissue-free tile it
+                    stays at the last ones' value, because their weights dominate."""
+                    tq = np.atleast_1d(np.asarray(tq, float))
+                    z = (tq[:, None] - tg[None, :]) / bw
+                    # Shift each row by its nearest tile so far-away times do not underflow to 0/0.
+                    z2 = z * z
+                    w = np.exp(-0.5 * (z2 - z2.min(axis=1, keepdims=True)))
+                    ws = w.sum(axis=1)
+                    return (w @ dx) / ws, (w @ dy) / ws
 
         def predict(tq):
             tq = np.asarray(tq, float)
-            return np.interp(tq, t_ref, vx_ref) + off_x, np.interp(tq, t_ref, vy_ref) + off_y
+            rx, ry = ref_at(tq)
+            if offset_at is not None:
+                ox, oy = offset_at(tq)
+                return rx + ox.reshape(np.shape(rx)), ry + oy.reshape(np.shape(ry))
+            return rx + fixed[0], ry + fixed[1]
 
-        kind = "reference visits" + (" + tile glass offset" if len(glass) >= 3 else "")
+        if len(glass) < 3:
+            kind = "reference visits"
+        elif offset_at is not None:
+            kind = f"reference visits + tile glass offset following the scan ({bw_min:g} min)"
+        else:
+            kind = "reference visits + fixed tile glass offset"
         return DriftModel(
             kind,
             predict,
@@ -438,7 +470,9 @@ def fit_drift_model(log: DriftLog) -> Optional[DriftModel]:
                 "references": len(refs),
                 "anchored_at_background": bool(anchored),
                 "glass_tiles": len(glass),
-                "offset_from_tile_glass_nm": [round(off_x, 4), round(off_y, 4)],
+                "offset_bandwidth_min": bw_min if len(glass) >= 3 else None,
+                # The run's median gap, kept for comparison whichever model is applied.
+                "offset_from_tile_glass_nm": [round(fixed[0], 4), round(fixed[1], 4)],
             },
         )
     if len(glass) >= 3:

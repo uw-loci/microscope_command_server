@@ -1228,6 +1228,7 @@ drift_correction:
   glass_max_local_sd: 0.02       # ... and locally uniform (SD of that ratio over 5 x 5 px)
   min_glass_fraction: 0.02       # tiles with less glass than this add no point to the model
   time_bandwidth_min: 5          # tile glass alone: width of the local fit in time
+  offset_bandwidth_min: 30       # visits + tile glass: minutes the spot-to-scan difference is averaged over (0 = one fixed value)
 ```
 
 Either measurement switches it on; both together are best.
@@ -1247,9 +1248,13 @@ Either measurement switches it on; both together are best.
   stitches every folder whose name ends in an LC-PolScope output name, so the corrected images
   are stitched beside the originals, which are never changed. With visits, the model
   interpolates between them, starting from zero at the moment the background was taken; with
-  tile glass as well, the curve is shifted by the median difference between the tile glass and
-  the curve, because the background spot and the scanned area need not read the same (0.2-0.3 nm
-  apart on 2026-11-17). With tile glass alone it is a local linear fit in time, held constant
+  tile glass as well, the curve is shifted by the difference between the tile glass and the
+  curve, because the background spot and the scanned area need not read the same. That
+  difference is averaged over `offset_bandwidth_min` minutes (Gaussian, default 30) at each
+  moment, so it follows the scan, and past the last glass tile it stays at what the last glass
+  tiles read; `offset_bandwidth_min: 0` uses one fixed difference, the median, for the whole run.
+  On MH_384 (2026-11-20) the difference ran from about 1 nm to under 0.1 nm and back, and the
+  fixed difference left a median 0.25 nm on the tile glass against 0.10 nm with it following. With tile glass alone it is a local linear fit in time, held constant
   before the first and after the last glass tile, and one tile far off the trend is left out.
   The removal is a first-order vector subtraction in the R cos 2theta, R sin 2theta plane.
 
