@@ -834,9 +834,19 @@ part `{"ok": bool, "since": epoch seconds or null, "message": text, "failures": 
 also has `known`, which is false when the hardware has no stage cache to report on. Nothing is
 probed: the states come from failures the server has already seen (`microscope_control`'s
 `hardware/health.py`), so the reply comes at once even while a part hangs. A failure in the report
-itself returns `{"error": <text>}`. Implementation: `server/handlers/hwstat.py`; needs
-microscope_control `8a1affe` or later. QPSC's Live Viewer asks every 5 s and shows a red line
-such as *Server connected; Stage not responding since 12:40*.
+itself returns `{"error": <text>}`.
+
+The reply also carries the server's recent ERROR log records, so QPSC can show an operator an
+error that no command was waiting on (a Live stream that stops, a background thread that dies):
+`error_seq` (the newest record's sequence number), `errors` (the last 20 records, oldest first,
+each with `seq`, `time`, `last_time`, `level`, `logger`, `message` and `repeats`) and `server_time`
+(epoch seconds). An error repeated back to back is one record with a higher `repeats` count.
+Messages are ASCII and at most 400 characters; the feed keeps the last 50 records. Compare
+`error_seq` with the value from the previous reply to find new errors. Implementation:
+`server/handlers/hwstat.py` and `server/error_feed.py`; needs
+microscope_control `8a1affe` or later. QPSC asks every 3 s while connected, shows each new error in
+a **Microscope Server Errors** window, and the Live Viewer shows a red line such as *Server
+connected; Stage not responding since 12:40*.
 
 ## White balance per background profile (--wb-folder)
 
