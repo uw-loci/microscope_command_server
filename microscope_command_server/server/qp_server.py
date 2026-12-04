@@ -841,6 +841,10 @@ def initialize_server(demo: bool = False, trace_dir: str = None):
     global trace_recorder
 
     _configure_boot_logging()
+    # Every ERROR record, kept for HWSTAT so QPSC can show it to the operator.
+    from microscope_command_server.server import error_feed
+
+    error_feed.install()
     load_startup_settings()
 
     # Initialize hardware with generic config (will be replaced during ACQUIRE)

@@ -47,3 +47,58 @@ def test_hardware_without_a_stage_cache_reports_the_stage_as_unknown():
     conn = _Conn()
     handle_hwstat(conn, None, object(), {})
     assert conn.reply()["stage"]["known"] is False
+
+
+def test_the_reply_carries_server_errors_logged_since_the_last_check():
+    import logging
+
+    from microscope_command_server.server import error_feed
+
+    feed = error_feed.install()
+    log = logging.getLogger("microscope_command_server.test_live")
+    before = feed.latest_seq
+    log.error("Live frame failed: camera buffer overflow")
+    log.error("Live frame failed: camera buffer overflow")  # a repeat: one record, counted
+    log.warning("only a warning")  # below ERROR: not sent
+    try:
+        raise ValueError("bad µ value")
+    except ValueError:
+        log.exception("Sequence stopped")
+    conn = _Conn()
+    handle_hwstat(conn, None, _Hardware(), {})
+    report = conn.reply()
+    new = [e for e in report["errors"] if e["seq"] > before]
+    assert [e["message"] for e in new] == [
+        "Live frame failed: camera buffer overflow",
+        "Sequence stopped (ValueError: bad ? value)",
+    ]
+    assert new[0]["repeats"] == 2 and new[0]["level"] == "ERROR"
+    assert report["error_seq"] == new[-1]["seq"] and report["error_seq"] > before
+
+
+def test_getframe_sends_no_frame_once_the_stream_has_stopped():
+    """Micro-Manager keeps the last image after the sequence stops; it must not be served as live."""
+    import numpy as np
+
+    from microscope_command_server.server.handlers.live import handle_getframe
+
+    class Core:
+        running = True
+
+        def is_sequence_running(self):
+            return self.running
+
+    class Camera:
+        core = Core()
+
+        def get_live_frame(self):  # the buffer still holds the last image either way
+            return np.full((4, 6), 7, dtype=np.uint16), {}
+
+    hw = Camera()
+    live = _Conn()
+    handle_getframe(live, None, hw, {})
+    assert struct.unpack(">5i", live.sent[:20]) == (6, 4, 1, 2, 48)
+    hw.core.running = False
+    stopped = _Conn()
+    handle_getframe(stopped, None, hw, {})
+    assert stopped.sent == struct.pack(">5i", 0, 0, 0, 0, 0)

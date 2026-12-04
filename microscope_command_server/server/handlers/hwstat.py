@@ -3,6 +3,9 @@
 Reply: a 4-byte big-endian length, then UTF-8 JSON
 ``{"stage": {...}, "camera": {...}, "micromanager": {...}}``, each part
 ``{"ok": bool, "since": epoch seconds or null, "message": str, "failures": int}``.
+It also carries the server's recent ERROR log records (``error_seq``, ``errors``,
+``server_time``; see ``server/error_feed.py``), so the client can show the operator an error
+that no command was waiting on.
 The states come from failures the server sees anyway (see microscope_control's
 hardware/health.py); nothing is probed, so this answers at once even while a part hangs.
 """
@@ -12,6 +15,8 @@ import logging
 import struct
 
 from microscope_control.hardware.health import health
+
+from microscope_command_server.server import error_feed
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +33,7 @@ def handle_hwstat(conn, client, hardware, settings, **kwargs):
     except Exception as exc:  # report, never take the socket down
         logger.error("HWSTAT failed: %s", exc)
         report = {"error": str(exc)}
+    report.update(error_feed.snapshot())
     payload = json.dumps(report).encode("utf-8")
     conn.sendall(struct.pack("!I", len(payload)) + payload)
     return None

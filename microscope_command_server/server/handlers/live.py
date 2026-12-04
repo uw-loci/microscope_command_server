@@ -98,6 +98,19 @@ def handle_setlive(conn, client, hardware, settings, **kwargs):
         conn.sendall(b"ERR_LIVE")
 
 
+def live_frame(hardware):
+    """The newest Live frame, or (None, None) when the camera's sequence is not running.
+
+    Micro-Manager keeps the last image in its buffer after the sequence stops, so without this
+    check a stopped stream keeps returning that one old image and the client shows it as live.
+    """
+    core = getattr(hardware, "core", None)
+    running = getattr(core, "is_sequence_running", None)
+    if running is not None and not running():
+        return None, None
+    return hardware.get_live_frame()
+
+
 def handle_getframe(conn, client, hardware, settings, **kwargs):
     """Get latest frame from MM circular buffer (for live viewer).
 
@@ -105,7 +118,7 @@ def handle_getframe(conn, client, hardware, settings, **kwargs):
     followed by raw pixel bytes. On error or no frame, sends zero header.
     """
     try:
-        image, meta = hardware.get_live_frame()
+        image, meta = live_frame(hardware)
         if image is None:
             # No frame available - send zero header
             conn.sendall(struct.pack(">5i", 0, 0, 0, 0, 0))
@@ -170,7 +183,7 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
         modality = params.get("--modality") or "?"
 
         # Step 1: pull current frame (identical to GETFRAME).
-        image, _ = hardware.get_live_frame()
+        image, _ = live_frame(hardware)
         if image is None:
             # No frame available -- behave like GETFRAME and send a zero
             # header. The Java client treats this as "skip the snap".
