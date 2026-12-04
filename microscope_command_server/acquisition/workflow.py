@@ -13,6 +13,7 @@ from typing import Callable, List, Tuple, Optional, Dict, Any
 from pathlib import Path
 import re
 import shutil
+import statistics
 import logging
 import yaml
 
@@ -8989,6 +8990,85 @@ def _record_settled_tile_position(
     return actual
 
 
+#: Tiles of one kind (with or without autofocus) compared at the start of a run.
+SLOWDOWN_BASELINE_TILES = 3
+#: Most recent tiles of one kind compared with the start.
+SLOWDOWN_RECENT_TILES = 10
+#: How many times slower the recent median must be to warn.
+SLOWDOWN_FACTOR = 3.0
+
+
+def progress_slowdown_message(measurements, af_skip_count=0, af_strategy_name=None):
+    """Says whether tiles have slowed down, and whether autofocus is the reason, or None.
+
+    Tiles with and without autofocus are compared separately, each against the first tiles of
+    the same kind, using medians, so a run whose first tile happened to skip autofocus, or a
+    single slow tile, does not look like a slowdown. Autofocus is named as the cause only when
+    the autofocus tiles slowed down and the others did not.
+
+    Args:
+        measurements: the run's tile records so far, each with "tile_time_ms" and "af_performed".
+        af_skip_count: autofocus attempts that failed and were skipped.
+        af_strategy_name: the autofocus strategy in use, for the message.
+
+    Returns:
+        The warning text, or None when there is no slowdown.
+    """
+
+    def slowdown(tiles):
+        times = [float(m.get("tile_time_ms") or 0) for m in tiles]
+        n = SLOWDOWN_BASELINE_TILES
+        if len(times) < n + 3:
+            return None
+        base = statistics.median(times[:n])
+        recent = statistics.median(times[n:][-SLOWDOWN_RECENT_TILES:])
+        if base <= 0 or recent <= SLOWDOWN_FACTOR * base:
+            return None
+        return base / 1000.0, recent / 1000.0, len(times[n:][-SLOWDOWN_RECENT_TILES:])
+
+    plain = slowdown([m for m in measurements if not m.get("af_performed")])
+    focused = slowdown([m for m in measurements if m.get("af_performed")])
+    if plain:
+        base, recent, n = plain
+        text = (
+            "tiles without autofocus now take %.1fs (median of the last %d), %.1fx the %.1fs of "
+            "the first ones. The slowdown is outside autofocus: stage moves, the camera, saving "
+            "to disk, or the computer under load. Check the server log's per-tile lines."
+            % (recent, n, recent / base, base)
+        )
+        if focused:
+            text += " Tiles with autofocus slowed down too."
+        return text
+    if focused:
+        base, recent, n = focused
+        text = (
+            "tiles with autofocus now take %.1fs (median of the last %d), %.1fx the %.1fs of the first ones, while tiles without autofocus did not slow down. "
+            % (
+                recent,
+                n,
+                recent / base,
+                base,
+            )
+        )
+        if af_skip_count > 0:
+            # Tissue checks pass but autofocus keeps failing: the strategy is doing its job
+            # and the Z the searches start from is wrong.
+            text += (
+                "%d autofocus attempt(s) failed and were skipped while the tissue check passed, "
+                "which points to a starting Z far from the focal plane rather than to the "
+                "strategy (%s). If the live view is out of focus, refocus and restart."
+                % (af_skip_count, af_strategy_name)
+            )
+        else:
+            text += (
+                "The autofocus strategy (%s) may be a poor match for the sample (e.g. "
+                "dense_texture on sparse IF); if focus is good, it is only slower, not wrong."
+                % af_strategy_name
+            )
+        return text
+    return None
+
+
 def _record_tile_measurement(
     ctx: AcquisitionContext,
     pos_idx: int,
@@ -9014,39 +9094,13 @@ def _record_tile_measurement(
         "AF" if needs_af else "no-AF",
     )
 
-    # Sparse-sample-aware progress sanity check
-    if len(ctx.tile_measurements) >= 3 and not ctx.progress_warning_fired:
-        completed_tile_times_ms = [m["tile_time_ms"] for m in ctx.tile_measurements[-10:]]
-        avg_recent_ms = sum(completed_tile_times_ms) / len(completed_tile_times_ms)
-        baseline_ms = ctx.tile_measurements[0]["tile_time_ms"]
-        if baseline_ms > 0 and avg_recent_ms > 3.0 * baseline_ms:
-            if ctx.af_skip_count > 0:
-                # Tissue checks pass but autofocus keeps failing: the strategy is doing
-                # its job and the Z the searches start from is wrong. Changing the
-                # strategy would not help (slide 4, 2026-10-04).
-                cause = (
-                    "%d autofocus attempt(s) have failed and been skipped while the tissue "
-                    "check passed, which points to a starting Z far from the focal plane "
-                    "rather than to the strategy (%s). Check the seed focus for this slide; "
-                    "if the live view is out of focus, refocus and restart."
-                    % (ctx.af_skip_count, ctx.af_strategy_name)
-                )
-            else:
-                cause = (
-                    "This usually means the autofocus strategy is a poor match for the "
-                    "sample (e.g. dense_texture applied to sparse IF). Current strategy: "
-                    "%s. Consider cancelling and picking a different strategy from the "
-                    "AUTOFOCUS section." % ctx.af_strategy_name
-                )
-            logger.error(
-                "PROGRESS SANITY CHECK: average tile time over last %d tiles is "
-                "%.1fs, which is %.1fx the first tile's %.1fs. %s",
-                len(completed_tile_times_ms),
-                avg_recent_ms / 1000.0,
-                avg_recent_ms / baseline_ms,
-                baseline_ms / 1000.0,
-                cause,
-            )
+    # Progress sanity check: a slowdown, and where it is
+    if not ctx.progress_warning_fired:
+        message = progress_slowdown_message(
+            ctx.tile_measurements, ctx.af_skip_count, ctx.af_strategy_name
+        )
+        if message:
+            logger.warning("PROGRESS SANITY CHECK: %s", message)
             ctx.progress_warning_fired = True
 
     # Periodic progress summary
