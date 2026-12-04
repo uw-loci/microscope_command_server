@@ -225,6 +225,15 @@ on top of the existing angle-based flags:
   output folder. Useful for widefield illumination systems where per-channel
   backgrounds (with channel-specific optics and illumination) better represent
   the correction needed during acquisition.
+- `--positions <n>` and `--spacing-um <um>` -- BGACQUIRE only: collect the background at
+  `n` positions (5 = the current spot and its four neighbors, 9 = a 3 x 3 grid; default 1, the
+  current spot alone) `spacing-um` apart, and write each background image as the per-pixel
+  median across the positions, so dust or fibers on the slide drop out while dust on the
+  optics stays. Positions outside the stage limits are skipped; a position that disagrees with
+  the rest (tissue, the label) is dropped. The current spot is collected last and the stage
+  ends there; the exposures reported are that spot's. The reply's third field adds
+  `positions=<used>/<requested>` and `dropped=<x>:<y>+...`. Needs microscope_imageprocessing
+  with `correction.consensus` (after 0.5.0).
 - `--wb-folder <folder>` -- the background profile's white balance to apply
   before collecting; see [White balance per background profile](#white-balance-per-background-profile---wb-folder).
   Sent last, since each BGACQUIRE value runs to the next known flag.

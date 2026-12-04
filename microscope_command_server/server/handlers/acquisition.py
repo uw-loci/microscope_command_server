@@ -328,6 +328,8 @@ def handle_bgacquire(conn, client, hardware, settings, **kwargs):
                     "--target-intensity",
                     "--profile",
                     "--channels",
+                    "--positions",
+                    "--spacing-um",
                     # Last: QPSC sends it last, and each value ends at a later flag.
                     "--wb-folder",
                 ]
@@ -382,6 +384,10 @@ def handle_bgacquire(conn, client, hardware, settings, **kwargs):
                             params["channels"] = [c.strip() for c in value.split(",") if c.strip()]
                         elif flag == "--wb-folder":
                             params["wb_folder"] = value
+                        elif flag == "--positions":
+                            params["positions"] = int(value)
+                        elif flag == "--spacing-um":
+                            params["spacing_um"] = float(value)
 
                 # Resolve wb_mode: prefer explicit --wb-mode, fall back to boolean flag
                 if "wb_mode" in params:
@@ -440,24 +446,38 @@ def handle_bgacquire(conn, client, hardware, settings, **kwargs):
                             with acquisition_locks[addr]:
                                 acquisition_progress[addr] = (current, total)
 
-                    bg_result = simple_background_collection(
-                        yaml_file_path=params["yaml_file_path"],
-                        output_folder_path=params["output_folder_path"],
-                        modality=params["modality"],
-                        angles_str=params.get("angles_str", "()"),
-                        exposures_str=params.get("exposures_str", "()"),
+                    from microscope_command_server.acquisition.consensus_background import (
+                        collect_consensus_background,
+                    )
+
+                    def collect(folder):
+                        return simple_background_collection(
+                            yaml_file_path=params["yaml_file_path"],
+                            output_folder_path=folder,
+                            modality=params["modality"],
+                            angles_str=params.get("angles_str", "()"),
+                            exposures_str=params.get("exposures_str", "()"),
+                            hardware=hardware,
+                            config_manager=config_manager,
+                            logger=logger,
+                            update_progress=update_progress,
+                            use_per_angle_wb=params.get("use_per_angle_wb", False),
+                            wb_mode=params.get("wb_mode"),
+                            objective=params.get("objective"),
+                            detector=params.get("detector"),
+                            target_intensity_override=params.get("target_intensity"),
+                            profile=params.get("profile"),
+                            channels=params.get("channels"),
+                            wb_folder=params.get("wb_folder"),
+                        )
+
+                    bg_result = collect_consensus_background(
+                        positions=params.get("positions", 1),
+                        spacing_um=params.get("spacing_um", 0.0),
+                        output_folder=params["output_folder_path"],
                         hardware=hardware,
-                        config_manager=config_manager,
+                        collect=collect,
                         logger=logger,
-                        update_progress=update_progress,
-                        use_per_angle_wb=params.get("use_per_angle_wb", False),
-                        wb_mode=params.get("wb_mode"),
-                        objective=params.get("objective"),
-                        detector=params.get("detector"),
-                        target_intensity_override=params.get("target_intensity"),
-                        profile=params.get("profile"),
-                        channels=params.get("channels"),
-                        wb_folder=params.get("wb_folder"),
                     )
                     final_exposures = bg_result.get("final_exposures", {})
                     applied_lamp = bg_result.get("applied_lamp_intensity")
@@ -480,6 +500,17 @@ def handle_bgacquire(conn, client, hardware, settings, **kwargs):
                     device_str = lamp_device if lamp_device else "none"
                     profile_str = resolved_profile if resolved_profile else "none"
                     meta = f"lamp={lamp_str};device={device_str};profile={profile_str}"
+                    consensus = bg_result.get("consensus")
+                    if consensus:
+                        # positions=<used>/<requested>; dropped=<x>:<y> pairs joined by '+'
+                        meta += (
+                            f";positions={len(consensus['positions_um'])}"
+                            f"/{consensus['positions_requested']}"
+                        )
+                        if consensus["dropped_um"]:
+                            meta += ";dropped=" + "+".join(
+                                f"{x:.0f}:{y:.0f}" for x, y in consensus["dropped_um"]
+                            )
                     if channel_intensities:
                         chint = ",".join(
                             f"{cid}:{val:.2f}" for cid, val in channel_intensities.items()
