@@ -5027,6 +5027,22 @@ def _build_focus_surface(ctx: "AcquisitionContext"):
     return surface
 
 
+def _double_af_exposure(ctx: "AcquisitionContext", hardware, logger=None) -> float:
+    """Double the autofocus exposure after a too-dim frame and return the new value (ms).
+
+    Rotation modalities double their autofocus-angle exposure, ``ctx.exposure_90``. Channel
+    modalities never set it (it stays 0), so they double the exposure the camera has now,
+    the focus channel's, without touching ``ctx.exposure_90``.
+    """
+    if ctx.exposure_90 and ctx.exposure_90 > 0:
+        ctx.exposure_90 *= 2.0
+        new_ms = float(ctx.exposure_90)
+    else:
+        new_ms = float(hardware.get_exposure()) * 2.0
+    set_af_exposure(hardware, ctx, new_ms, logger=logger, why="AF brightness doubling")
+    return new_ms
+
+
 def _guard_af_saturation(ctx: "AcquisitionContext", hardware, logger) -> None:
     """Keep the autofocus frame below the strategy's saturation tolerance.
 
@@ -5377,13 +5393,10 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
             bright_ok, bright_stats = ctx.af_strategy.brightness_acceptable(test_img)
             if bright_ok:
                 break
-            ctx.exposure_90 *= 2.0
-            set_af_exposure(
-                hardware, ctx, ctx.exposure_90, logger=logger, why="AF brightness doubling"
-            )
+            af_ms = _double_af_exposure(ctx, hardware, logger)
             logger.warning(
                 f"AF test image brightness_check failed ({bright_stats}), "
-                f"doubling exposure to {ctx.exposure_90:.2f}ms"
+                f"doubling exposure to {af_ms:.2f}ms"
             )
             test_img, _ = hardware.snap_image()
             if test_img.dtype in [np.float32, np.float64]:
@@ -5394,8 +5407,7 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
             af_brightness_attempts += 1
         if af_brightness_attempts > 0:
             logger.info(
-                f"AF exposure adjusted to {ctx.exposure_90:.2f}ms "
-                f"(strategy={ctx.af_strategy_name})"
+                f"AF exposure adjusted to {af_ms:.2f}ms " f"(strategy={ctx.af_strategy_name})"
             )
 
         # Strategy-aware validity check
@@ -6328,11 +6340,10 @@ def _handle_tile_autofocus(
         bright_ok, bright_stats = ctx.af_strategy.brightness_acceptable(test_img)
         if bright_ok:
             break
-        ctx.exposure_90 *= 2.0
-        set_af_exposure(hardware, ctx, ctx.exposure_90, logger=logger, why="AF brightness doubling")
+        af_ms = _double_af_exposure(ctx, hardware, logger)
         logger.warning(
             f"AF drift-check image brightness_check failed ({bright_stats}), "
-            f"doubling exposure to {ctx.exposure_90:.2f}ms"
+            f"doubling exposure to {af_ms:.2f}ms"
         )
         test_img, _ = hardware.snap_image()
         if test_img.dtype in [np.float32, np.float64]:
@@ -6343,7 +6354,7 @@ def _handle_tile_autofocus(
         af_brightness_attempts += 1
     if af_brightness_attempts > 0:
         logger.info(
-            f"AF drift-check exposure adjusted to {ctx.exposure_90:.2f}ms "
+            f"AF drift-check exposure adjusted to {af_ms:.2f}ms "
             f"(strategy={ctx.af_strategy_name})"
         )
 
