@@ -842,7 +842,7 @@ The reply also carries the server's recent ERROR log records, so QPSC can show a
 error that no command was waiting on (a Live stream that stops, a background thread that dies):
 `error_seq` (the newest record's sequence number), `errors` (the last 20 records, oldest first,
 each with `seq`, `time`, `last_time`, `level`, `logger`, `message` and `repeats`) and `server_time`
-(epoch seconds). An error repeated back to back is one record with a higher `repeats` count.
+(epoch seconds). An error that repeats one of the last 10 records is counted on that record (higher `repeats`, moved to the end) instead of listed again.
 Messages are ASCII and at most 400 characters; the feed keeps the last 50 records. Compare
 `error_seq` with the value from the previous reply to find new errors. Implementation:
 `server/handlers/hwstat.py` and `server/error_feed.py`; needs

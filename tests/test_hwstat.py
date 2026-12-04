@@ -102,3 +102,23 @@ def test_getframe_sends_no_frame_once_the_stream_has_stopped():
     stopped = _Conn()
     handle_getframe(stopped, None, hw, {})
     assert stopped.sent == struct.pack(">5i", 0, 0, 0, 0, 0)
+
+
+def test_errors_from_several_pollers_in_turn_are_counted_not_listed_again():
+    import logging
+
+    from microscope_command_server.server import error_feed
+
+    feed = error_feed.install()
+    before = feed.latest_seq
+    a = logging.getLogger("microscope_command_server.test_poll_a")
+    b = logging.getLogger("microscope_command_server.test_poll_b")
+    for _ in range(5):
+        a.error("Stage read failed: bridge timeout")
+        b.error("GETFRAME failed: bridge timeout")
+    recent = [r for r in feed.recent(50) if r["seq"] > before]
+    assert [r["message"] for r in recent] == [
+        "Stage read failed: bridge timeout",
+        "GETFRAME failed: bridge timeout",
+    ]
+    assert [r["repeats"] for r in recent] == [5, 5]
