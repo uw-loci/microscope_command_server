@@ -25,6 +25,9 @@ class FakeStage:
         p.x, p.y, p.z = self.x, self.y, 0.0
         return p
 
+    def get_fov(self):
+        return (450.0, 300.0)
+
     def move_to_position(self, pos):
         self.x, self.y = pos.x, pos.y
         self.moves.append((pos.x, pos.y))
@@ -74,6 +77,15 @@ def test_five_positions_remove_debris_keep_dust_and_return_the_stage(tmp_path):
     assert result["final_exposures"] == {90.0: 10.0, 0.0: 50.0}
     assert (tmp_path / "note.json").exists()
     assert not list(tmp_path.glob("_consensus_*"))
+    import json
+
+    record = json.loads((tmp_path / "background_positions.json").read_text())
+    assert record["positions_requested"] == 5 and len(record["positions_um"]) == 5
+    # a later single-position collection removes the record
+    collect_consensus_background(
+        1, 500, str(tmp_path), stage, _collector(stage), logging.getLogger("t")
+    )
+    assert not (tmp_path / "background_positions.json").exists()
 
 
 def test_a_position_on_tissue_is_dropped(tmp_path):
@@ -106,3 +118,12 @@ def test_positions_outside_the_stage_limits_are_skipped(tmp_path):
     )
     assert (1500.0, 2000.0) not in result["consensus"]["positions_um"]
     assert len(result["consensus"]["positions_um"]) == 4
+
+
+def test_no_spacing_means_one_field_of_view(tmp_path):
+    stage = FakeStage()
+    result = collect_consensus_background(
+        5, 0, str(tmp_path), stage, _collector(stage), logging.getLogger("t")
+    )
+    assert result["consensus"]["spacing_um"] == 450.0
+    assert (1450.0, 2000.0) in result["consensus"]["positions_um"]

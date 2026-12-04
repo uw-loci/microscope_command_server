@@ -12,6 +12,7 @@ run are the operator's.
 
 from __future__ import annotations
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -32,6 +33,9 @@ from microscope_imageprocessing.io.writer import ome_tiff_writer
 
 #: Fewer positions than this left after dropping outliers: keep them all instead.
 MIN_POSITIONS_AFTER_DROP = 3
+
+#: Written beside the backgrounds of a consensus collection; removed by a single-position one.
+RECORD_FILE = "background_positions.json"
 
 
 def stage_xy_limits(settings: dict) -> Optional[dict]:
@@ -62,7 +66,8 @@ def collect_consensus_background(
 
     Args:
         positions: how many positions (1 runs ``collect`` once, as before).
-        spacing_um: distance between neighboring positions; about one field of view.
+        spacing_um: distance between neighboring positions; 0 or less uses one field of view
+            (the larger side of ``hardware.get_fov()``).
         output_folder: where the backgrounds are written, as ``collect`` would write them.
         hardware: the microscope (get_current_position, move_to_position, settings).
         collect: runs the normal collection into the folder it is given and returns its result.
@@ -73,8 +78,19 @@ def collect_consensus_background(
         requested and used positions (stage um), dropped ones, spacing and per-position deviation.
     """
     if positions <= 1:
+        # A single-position collection replaces the images, so an older consensus record no
+        # longer describes them.
+        (Path(output_folder) / RECORD_FILE).unlink(missing_ok=True)
         return collect(output_folder)
 
+    if not spacing_um or spacing_um <= 0:
+        fov = hardware.get_fov()
+        spacing_um = float(max(fov)) if fov else 0.0
+        if spacing_um <= 0:
+            raise ValueError(
+                "Consensus background: no spacing given and the camera reports no field of view"
+            )
+        logger.info("Consensus background: spacing one field of view, %.1f um", spacing_um)
     start = hardware.get_current_position()
     offsets = clip_offsets(
         grid_offsets(positions, spacing_um),
@@ -86,6 +102,7 @@ def collect_consensus_background(
             "Consensus background: only the operator's spot fits inside the stage limits; "
             "collecting at that spot alone"
         )
+        (Path(output_folder) / RECORD_FILE).unlink(missing_ok=True)
         return collect(output_folder)
     # The operator's spot last: the stage ends where it started, and the collection run there is
     # the one whose exposures are recorded.
@@ -123,6 +140,8 @@ def collect_consensus_background(
         )
         reference = dict(reference)
         reference["consensus"] = summary
+        record = dict(summary, written=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        (Path(output_folder) / RECORD_FILE).write_text(json.dumps(record, indent=1))
         logger.info(
             "Consensus background: %d of %d positions used, dropped %s, deviations %s",
             len(summary["positions_um"]),
