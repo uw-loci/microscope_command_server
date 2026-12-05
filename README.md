@@ -742,6 +742,12 @@ Each is a tile directory in its own right, with a `TileConfiguration.txt`
 copied from the state directories, so the stitcher
 (`qupath-extension-tiles-to-pyramid`) stitches each into its own mosaic.
 
+**Z-stacks with `--z-projection none`:** each Z plane is reconstructed on its own,
+and the derived maps follow the raw state planes' layout:
+`retardance/z{zz}/tile_0_0.tif`, `orientation/z{zz}/tile_0_0.tif`, with
+`retardance/t{tt}/z{zz}/...` for time-lapses. Projected Z-stacks (`max`, `mean`,
+`edf`) still produce one flat set of maps per tile.
+
 Each derived tile file carries OME-XML metadata recording the reconstruction
 parameters (wavelength, swing waves, scheme, state order), whether background
 correction was applied, and critical handling rules for downstream processing.
