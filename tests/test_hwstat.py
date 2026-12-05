@@ -122,3 +122,21 @@ def test_errors_from_several_pollers_in_turn_are_counted_not_listed_again():
         "GETFRAME failed: bridge timeout",
     ]
     assert [r["repeats"] for r in recent] == [5, 5]
+
+
+def test_a_java_stack_trace_is_cut_to_its_first_line():
+    import logging
+
+    from microscope_command_server.server import error_feed
+
+    feed = error_feed.install()
+    before = feed.latest_seq
+    logging.getLogger("microscope_command_server.test_mm").error(
+        'Error: java.lang.Exception: Error in device "Flash4": Unknown error in the device (1)\n'
+        "mmcorej.MMCoreJJNI.CMMCore_snapImage(Native Method)\n"
+        "mmcorej.CMMCore.snapImage(CMMCore.java:951)"
+    )
+    new = [r for r in feed.recent(50) if r["seq"] > before]
+    assert [r["message"] for r in new] == [
+        'Error: java.lang.Exception: Error in device "Flash4": Unknown error in the device (1)'
+    ]

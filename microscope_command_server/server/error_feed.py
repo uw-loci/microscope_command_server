@@ -40,10 +40,12 @@ class ErrorFeed(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            message = record.getMessage()
+            # The first line only: a Micro-Manager error carries the bridge's Java stack trace
+            # on the lines after it, which the operator does not need (the log keeps it).
+            message = _first_line(record.getMessage())
             if record.exc_info and record.exc_info[1] is not None:
                 exc = record.exc_info[1]
-                message = f"{message} ({type(exc).__name__}: {exc})"
+                message = f"{message} ({type(exc).__name__}: {_first_line(str(exc))})"
             message = message.encode("ascii", errors="replace").decode("ascii")
             message = " ".join(message.split())[:MAX_MESSAGE]
             with self._lock2:
@@ -88,6 +90,14 @@ class ErrorFeed(logging.Handler):
         with self._lock2:
             items = list(self._records)[-limit:]
         return [dict(r) for r in items]
+
+
+def _first_line(text: str) -> str:
+    """The first non-blank line of ``text``, stripped; "" when there is none."""
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
 
 
 #: The one feed for the server process, attached to the root logger by ``install``.
