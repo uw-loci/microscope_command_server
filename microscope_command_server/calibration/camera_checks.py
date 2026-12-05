@@ -21,14 +21,57 @@ _OFF_VALUES = {"off", "0", "false", "none", "", "disabled"}
 _ON_VALUES = {"1", "on", "true", "enabled"}
 
 __all__ = [
+    "ExposureNotApplied",
     "black_level_from_exposure_series",
     "camera_setting_problems",
     "camera_snapshot",
+    "confirm_exposure",
     "describe_camera",
     "significant_bits",
 ]
 
 logger = logging.getLogger(__name__)
+
+#: A read-back exposure may differ from the request by this fraction (sensor line-time steps).
+EXPOSURE_REL_TOLERANCE = 0.05
+
+#: ... or by this many ms, whichever is larger (sub-millisecond exposures step coarsely).
+EXPOSURE_ABS_TOLERANCE_MS = 0.05
+
+
+class ExposureNotApplied(RuntimeError):
+    """The camera reports a different exposure than the one just set for an image."""
+
+
+def confirm_exposure(hardware, requested_ms: float, what: str) -> None:
+    """Raise ``ExposureNotApplied`` when the camera is not at ``requested_ms``.
+
+    Call it after setting the exposure for an image whose exposure is recorded (a state image,
+    a background, a calibration frame). ``what`` names the image in the message. An exposure
+    that cannot be read back is logged and accepted.
+    """
+    try:
+        actual = hardware.get_exposure()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable exposure must not stop a run
+        logger.warning(
+            "Could not read back the camera exposure for %s (set to %.4g ms): %s",
+            what,
+            requested_ms,
+            exc,
+        )
+        return
+    if isinstance(actual, bool) or not isinstance(actual, (int, float)) or actual != actual:
+        logger.debug("Camera exposure read back for %s is not a number: %r", what, actual)
+        return
+    tolerance = max(EXPOSURE_REL_TOLERANCE * abs(requested_ms), EXPOSURE_ABS_TOLERANCE_MS)
+    if abs(actual - requested_ms) <= tolerance:
+        return
+    raise ExposureNotApplied(
+        f"The camera is at {actual:.4g} ms after being set to {requested_ms:.4g} ms for {what}."
+        " Its Micro-Manager device has stopped applying exposure changes (seen on the Hamamatsu"
+        ' after "Unknown error in the device"): restart Micro-Manager, then reconnect.'
+        " Nothing was recorded at the wrong exposure."
+    )
 
 
 def camera_snapshot(hardware) -> Tuple[Dict[str, object], Dict[str, str]]:

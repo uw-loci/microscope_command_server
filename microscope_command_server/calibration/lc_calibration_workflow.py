@@ -531,8 +531,11 @@ def run_lc_calibration(
     restore_exposure_ms: Optional[float] = None
     if exposure_ms is not None:
         try:
+            from .camera_checks import confirm_exposure
+
             restore_exposure_ms = float(hardware.get_exposure())
             hardware.set_exposure(float(exposure_ms))
+            confirm_exposure(hardware, float(exposure_ms), "the LC calibration")
         except Exception as exc:
             return fail(f"could not set the camera exposure to {exposure_ms:g} ms: {exc}")
         exposure_source = "request"

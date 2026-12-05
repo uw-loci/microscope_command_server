@@ -32,6 +32,7 @@ from microscope_control.hardware.pycromanager import PycromanagerHardware
 from microscope_control.autofocus.core import AutofocusUtils
 from microscope_command_server.acquisition.flatfield import FlatfieldCorrector
 from microscope_command_server.acquisition.tiles import TileConfigUtils
+from microscope_command_server.calibration.camera_checks import confirm_exposure
 from microscope_command_server.modality import get_config as get_modality_config
 from microscope_command_server.server.af_events import AF_EVENTS
 from microscope_command_server.server.protocol import END_MARKER
@@ -3403,9 +3404,14 @@ def _finish_with_microscope(ctx: AcquisitionContext):
         remaining.insert(0, "the timepoint projection")
     if getattr(ctx, "lcps_drift", None) is not None:
         remaining.insert(0, "the drift-corrected copies")
+    stage_state = (
+        "stage retracted"
+        if getattr(ctx, "_stage_retracted", False)
+        else "stage NOT retracted, still at the Z the acquisition left"
+    )
     message = (
-        "All images are acquired and the microscope is parked (illumination off, stage "
-        "retracted). It is no longer needed for this acquisition and can be switched off. "
+        f"All images are acquired and the microscope is parked (illumination off, {stage_state}). "
+        "It is no longer needed for this acquisition and can be switched off. "
         "The server is still writing " + ", ".join(remaining) + "; stitching starts after that."
     )
     logger.info("=== MICROSCOPE NO LONGER NEEDED === %s", message)
@@ -3480,7 +3486,7 @@ def _park_microscope(ctx: AcquisitionContext) -> None:
     # ctx.ppm_settings is the YAML this acquisition loaded. NOT ctx.config_manager: the
     # server's ConfigManager has no current config, so its get_config() is None on every
     # rig, and reading it made this a silent no-op on the 2026-10-12 run.
-    retract_to_safe_z(
+    ctx._stage_retracted = retract_to_safe_z(
         ctx.ppm_settings,
         read_z=lambda: ctx.hardware.get_current_position().z,
         move_z=lambda z: ctx.hardware.move_to_position(Position(z=z)),
@@ -3494,10 +3500,15 @@ def _park_microscope(ctx: AcquisitionContext) -> None:
             # could not tell where this move went because the old line named no
             # position, and it turned out to be on a different slide.
             ctx.logger.info(
-                "Returning to %s: X=%.1f, Y=%.1f (at the retracted Z)",
+                "Returning to %s: X=%.1f, Y=%.1f (%s)",
                 return_label,
                 return_xy[0],
                 return_xy[1],
+                (
+                    "at the retracted Z"
+                    if ctx._stage_retracted
+                    else "Z NOT retracted: this move runs at the Z the acquisition left"
+                ),
             )
             ctx.hardware.move_to_position(Position(x=return_xy[0], y=return_xy[1]))
         except Exception as e:
@@ -7979,11 +7990,13 @@ def _acquire_tile_channels_z_outer(
             apply_channel_hardware_state(
                 hardware, ch_entry, logger, preset_cache=ctx.channel_preset_cache
             )
-            _record_lc_state_readback(ctx, hardware, ch_entry, logger)
             exposure_ms = float(ch_entry.get("exposure_ms") or 0)
             if exposure_ms > 0:
                 hardware.set_exposure(exposure_ms)
+                confirm_exposure(hardware, exposure_ms, f"channel {ch_entry['id']}")
                 logger.debug("Channel %s: set exposure to %.2f ms", ch_id, exposure_ms)
+            # After the exposure: the first call records the camera as the states are taken.
+            _record_lc_state_readback(ctx, hardware, ch_entry, logger)
 
             image, metadata = hardware.snap_image()
 
@@ -8397,6 +8410,7 @@ def _maybe_visit_drift_reference(ctx, final: bool = False) -> None:
             exposure_ms = float(ch_entry.get("exposure_ms") or 0)
             if exposure_ms > 0:
                 hardware.set_exposure(exposure_ms)
+                confirm_exposure(hardware, exposure_ms, f"channel {ch_entry['id']}")
             frames = []
             for _ in range(drift.settings.reference_frames):
                 times.append(time.time())
@@ -8633,11 +8647,13 @@ def _acquire_tile_channels(
         apply_channel_hardware_state(
             hardware, ch_entry, logger, preset_cache=ctx.channel_preset_cache
         )
-        _record_lc_state_readback(ctx, hardware, ch_entry, logger)
         exposure_ms = float(ch_entry.get("exposure_ms") or 0)
         if exposure_ms > 0:
             hardware.set_exposure(exposure_ms)
+            confirm_exposure(hardware, exposure_ms, f"channel {ch_entry['id']}")
             logger.debug("Channel %s: set exposure to %.2f ms", ch_entry["id"], exposure_ms)
+        # After the exposure: the first call records the camera as the states are taken.
+        _record_lc_state_readback(ctx, hardware, ch_entry, logger)
 
         ch_id = ch_entry["id"]
         z_stack_planes = []  # accumulate Z planes when z_stack_enabled
@@ -10492,6 +10508,7 @@ def _collect_channel_backgrounds(
     lcps_state_stats: Dict[str, Any] = {}
     lcps_block_maps: Dict[str, Any] = {}
     camera_summary: Dict[str, Any] = {}
+    lcps_camera_logged = False
     full_scale = None
     adapter_wavelength_nm = None
     if is_lcps:
@@ -10518,11 +10535,6 @@ def _collect_channel_backgrounds(
             )
         for message in advisory:
             logger.warning("LC-PolScope background camera: %s", message)
-        logger.info(
-            "LC-PolScope background: %d frames per state, camera %s",
-            frames,
-            describe_camera(camera_summary),
-        )
 
     for idx, channel_id in enumerate(channels):
         # Resolve the channel entry from the modality library and merge the
@@ -10560,6 +10572,20 @@ def _collect_channel_backgrounds(
             hardware.set_exposure(float(exposure_ms))
         except Exception as e:
             logger.warning("Channel background: exposure write failed for '%s': %s", channel_id, e)
+        # A background saved at another exposure than the one recorded with it is refused.
+        confirm_exposure(hardware, float(exposure_ms), f"the background of channel {channel_id}")
+        if is_lcps and not lcps_camera_logged:
+            # The snapshot above predates this exposure; record the one the states are taken at.
+            lcps_camera_logged = True
+            try:
+                camera_summary["exposure_ms"] = float(hardware.get_exposure())
+            except Exception as e:
+                logger.debug("Could not read the exposure for the background record: %s", e)
+            logger.info(
+                "LC-PolScope background: %d frames per state, camera %s",
+                frames,
+                describe_camera(camera_summary),
+            )
 
         try:
             if frames > 1:

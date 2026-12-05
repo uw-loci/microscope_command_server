@@ -209,7 +209,7 @@ def test_the_return_move_no_longer_claims_to_preserve_z():
     # investigation looking in the wrong place.
     source = WORKFLOW_SRC.read_text()
     assert "(preserving Z)" not in source
-    assert "(at the retracted Z)" in source
+    assert '"at the retracted Z"' in source
 
 
 # --------------------------------------------------------------------------
@@ -250,3 +250,13 @@ def test_the_acquisition_message_carries_the_safe_z_to_the_retract():
     source = WORKFLOW_SRC.read_text()
     at = source.index("retract_to_safe_z(")
     assert "safe_z_um=ctx.safe_z" in source[at : at + 300]
+
+
+def test_the_end_of_run_messages_say_when_the_stage_was_not_retracted():
+    """LC-PolScope 2026-12-04: "Not retracting" was followed by "(at the retracted Z)" and
+    "the microscope is parked (illumination off, stage retracted)" on every run."""
+    source = WORKFLOW_SRC.read_text()
+    assert 'Y=%.1f (at the retracted Z)"' not in source
+    assert "Z NOT retracted" in source
+    assert "stage NOT retracted" in source
+    assert "ctx._stage_retracted = retract_to_safe_z(" in source
