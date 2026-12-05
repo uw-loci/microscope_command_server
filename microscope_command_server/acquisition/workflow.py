@@ -343,6 +343,23 @@ class SaturationMonitor:
         # Per-tile detail records for saturated tiles
         # Each entry: {filename, angle, pos_idx, r_pct, g_pct, b_pct, stage_x, stage_y, stage_z}
         self._saturated_tiles = []
+        # Channel and single-image frames: {channel: [images, saturated images, worst pct]}
+        self._channel_frames = {}
+
+    def record_channel(self, sat_result, channel) -> None:
+        """Count one channel (or single-image) frame for the end-of-run summary.
+
+        ``sat_result`` is what ``_check_saturation`` returned for the frame. Never aborts:
+        only angle acquisitions have an abort rule.
+        """
+        if not sat_result:
+            return
+        worst = max(sat_result.values())
+        counts = self._channel_frames.setdefault(str(channel), [0, 0, 0.0])
+        counts[0] += 1
+        if worst > 1.0:
+            counts[1] += 1
+        counts[2] = max(counts[2], worst)
 
     def _is_uncrossed(self, angle: float) -> bool:
         """Check if angle is the uncrossed position (near 90 deg)."""
@@ -486,8 +503,15 @@ class SaturationMonitor:
                 if suppressed > 0:
                     msg += f" ({suppressed} warnings suppressed)"
                 self._log.info(msg)
+        for channel, (images, saturated, worst) in self._channel_frames.items():
+            if saturated > 0:
+                any_saturation = True
+                self._log.info(
+                    f"Saturation summary for {channel}: {saturated}/{images} images had "
+                    f"saturation >1%, worst: {worst:.1f}%"
+                )
         if not any_saturation:
-            self._log.info("Saturation summary: no saturation detected at any angle")
+            self._log.info("Saturation summary: no saturation detected at any angle or channel")
 
     def should_suppress_warnings(self, angle: float) -> bool:
         """Return True if per-tile SATURATION WARNING logs should be suppressed.
@@ -2967,6 +2991,8 @@ class AcquisitionContext:
     progress_warning_fired: bool = False
     # Standard autofocus attempts that ended in a skip (fallback Z, nothing measured).
     af_skip_count: int = 0
+    # Positions whose drift sweep found no focus and held Z (the tile may be out of focus).
+    af_held_positions: list = field(default_factory=list)
     # One-shot latch for the time-lapse "falling behind" warning. Set True
     # after the first overrunning timepoint so the warning fires exactly once.
     time_lapse_warning_fired: bool = False
@@ -3650,6 +3676,13 @@ def _finalize_acquisition(ctx: AcquisitionContext) -> None:
         logger.info(
             f"Autofocus deferred at {len(ctx.deferred_af_positions)} positions "
             f"due to insufficient tissue: {sorted(ctx.deferred_af_positions)}"
+        )
+    if ctx.af_held_positions:
+        logger.warning(
+            "Focus not found at %d position(s), acquired at the Z the stage was at and possibly "
+            "out of focus: %s",
+            len(ctx.af_held_positions),
+            sorted(ctx.af_held_positions),
         )
 
 
@@ -5243,6 +5276,22 @@ def _adopt_current_focus_as_initial(ctx: AcquisitionContext) -> None:
     logger.info("=== Starting main acquisition loop ===")
 
 
+#: The starting autofocus counts as on its planned tile within this distance of it, um.
+INITIAL_AF_ON_TILE_TOLERANCE_UM = 50.0
+
+
+def _on_planned_tile(planned_pos, searched_pos) -> bool:
+    """True when the starting autofocus ran on the tile it was planned for.
+
+    The tissue search moves to another tile when the planned one has no tissue; the Z it then
+    finds is recorded at the tile it ran on, and the planned tile is not marked as focused.
+    """
+    return (
+        float(np.hypot(searched_pos.x - planned_pos.x, searched_pos.y - planned_pos.y))
+        <= INITIAL_AF_ON_TILE_TOLERANCE_UM
+    )
+
+
 def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
     """Run initial autofocus at first tissue position before main loop.
 
@@ -5518,16 +5567,27 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
         if not initial_outcome.get("skipped"):
             ctx.last_accepted_af_z = initial_z
         ctx.first_tissue_autofocus_done = True
-        ctx.last_af_pos_idx = first_af_idx
-        ctx.completed_af_positions.append((first_af_pos.x, first_af_pos.y, initial_z))
+        # The tissue search may have left the planned tile: the Z belongs to where it ran.
+        on_planned_tile = _on_planned_tile(first_af_pos, search_pos)
+        ctx.completed_af_positions.append((search_pos.x, search_pos.y, initial_z))
         if ctx.focus_surface is not None:
             ctx.focus_surface.add(
-                first_af_pos.x,
-                first_af_pos.y,
+                search_pos.x,
+                search_pos.y,
                 initial_z,
                 None if initial_outcome.get("skipped") else _last_peak_prominence(hardware),
             )
-        ctx.dynamic_af_positions.discard(first_af_idx)
+        if on_planned_tile:
+            ctx.last_af_pos_idx = first_af_idx
+            ctx.dynamic_af_positions.discard(first_af_idx)
+        else:
+            logger.info(
+                "Initial autofocus ran at X=%.1f, Y=%.1f, not on position %d; that position "
+                "keeps its own focus check",
+                search_pos.x,
+                search_pos.y,
+                first_af_idx,
+            )
 
     except RuntimeError as e:
         logger.error(f"Initial autofocus failed: {e}")
@@ -6455,6 +6515,7 @@ def _handle_tile_autofocus(
                 z_before_adaptive = hardware.get_current_position().z
                 logger.info("  Subsequent tissue position - using SWEEP drift check for speed")
                 t_af = time.perf_counter()
+                sweep_outcome: dict = {}
                 try:
                     new_z = hardware.autofocus_sweep_drift_check(
                         range_um=ctx.af_sweep_range_um,
@@ -6462,6 +6523,7 @@ def _handle_tile_autofocus(
                         score_metric=ctx.af_score_metric_name,
                         max_retries=ctx.af_edge_retries,
                         should_abort=ctx.is_cancelled,
+                        outcome_out=sweep_outcome,
                     )
                 except AutofocusAborted as e:
                     raise _AcquisitionCancelled("Cancelled during the drift check") from e
@@ -6470,11 +6532,25 @@ def _handle_tile_autofocus(
                 af_type_for_this_tile = "sweep"
                 drift_for_this_tile = drift
                 logger.info(f"  Sweep drift check :: New Z {new_z} (drift: {drift:+.2f} um)")
+                if sweep_outcome.get("held"):
+                    # The sweep found no focus and left Z where it started: not a measurement.
+                    af_type_for_this_tile = "sweep_held"
+                    af_failed_for_this_tile = True
+                    ctx.af_held_positions.append(pos_idx)
+                    logger.warning(
+                        "  Drift check found no focus at position %d (%s); this tile is taken "
+                        "at Z %.2f um, which may be out of focus",
+                        pos_idx,
+                        sweep_outcome["held"],
+                        new_z,
+                    )
 
         # Track this position as the last AF position
         ctx.last_af_pos_idx = pos_idx
         af_z = hardware.get_current_position().z
-        if af_type_for_this_tile == "sweep" and abs(drift_for_this_tile) < 0.05:
+        if af_type_for_this_tile == "sweep_held":
+            pass  # not recorded: neighbouring tiles must not be seeded from it
+        elif af_type_for_this_tile == "sweep" and abs(drift_for_this_tile) < 0.05:
             logger.info(
                 "  Sweep produced no drift -- not recording "
                 "in AF map (prevents stale Z propagation)"
@@ -8024,6 +8100,7 @@ def _acquire_tile_channels_z_outer(
                     logger.warning("  Channel %s background correction failed: %s", ch_id, bg_e)
 
             sat_result = _check_saturation(image, f"tile[{ch_id}]", logger)
+            ctx.sat_monitor.record_channel(sat_result, ch_id)
             if sat_result:
                 for ch_key, pct in sat_result.items():
                     if pct > state["worst_sat_for_channel"].get(ch_key, 0):
@@ -8699,6 +8776,7 @@ def _acquire_tile_channels(
                     logger.warning("  Channel %s background correction failed: %s", ch_id, bg_e)
 
             sat_result = _check_saturation(image, f"tile[{ch_id}]", logger)
+            ctx.sat_monitor.record_channel(sat_result, ch_id)
             if sat_result:
                 for ch_key, pct in sat_result.items():
                     if pct > worst_sat_for_channel.get(ch_key, 0):
@@ -8892,6 +8970,7 @@ def _acquire_tile_single(
 
         # Saturation check
         sat_result = _check_saturation(image, "tile", logger)
+        ctx.sat_monitor.record_channel(sat_result, "the image")
         if sat_result:
             for ch_key, pct in sat_result.items():
                 if pct > tile_worst_sat.get(ch_key, 0):
