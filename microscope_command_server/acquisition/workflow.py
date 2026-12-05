@@ -8141,7 +8141,13 @@ def _acquire_tile_channels_z_outer(
         else:
             ctx.channel_consecutive_saturated[ch_id] = 0
 
-    _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filename)
+    _maybe_reconstruct_lcpolscope_tile(
+        ctx,
+        channel_plan,
+        channel_images,
+        filename,
+        {cid: st["z_stack_planes"] for cid, st in per_channel_state.items()},
+    )
 
     tile_stats.pop("__counts__", None)
     return tile_worst_sat, tile_role_sat, tile_stats
@@ -8474,8 +8480,15 @@ def _record_lc_state_readback(ctx, hardware, ch_entry, logger) -> None:
     record_state_readback(ctx, hardware, ch_entry, logger)
 
 
-def _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filename) -> None:
+def _maybe_reconstruct_lcpolscope_tile(
+    ctx, channel_plan, channel_images, filename, plane_images=None
+) -> None:
     """Queue LC-PolScope birefringence reconstruction once a tile's states are in hand.
+
+    ``plane_images`` (channel id -> list of Z planes, in ``_z_planes`` order) is used when a
+    Z-stack keeps its planes instead of projecting them, so ``channel_images`` is empty: each
+    plane is reconstructed on its own and written as ``{retardance,...}/[t{tt}/]z{zz}/{filename}``,
+    the layout of the raw state planes, so the derived outputs stitch as Z-stacks too.
 
     No-op for every other modality. The channel order comes from the resolved
     acquisition plan rather than dict iteration, because the states are
@@ -8491,7 +8504,6 @@ def _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filena
     from microscope_command_server.modality.lcpolscope import (
         LCPOLSCOPE_CONFIG,
         ReconstructionRefused,
-        submit_tile_reconstruction,
     )
 
     if get_modality_config(ctx.modality) is not LCPOLSCOPE_CONFIG:
@@ -8507,28 +8519,23 @@ def _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filena
             "display_retardance_ceiling_nm": ctx.params["display_ceiling_nm"],
         }
 
+    channel_order = [entry["id"] for entry in channel_plan]
+    jobs = [(channel_images, _timepoint_filename(ctx, filename))]
+    if plane_images and not any(cid in channel_images for cid in channel_order):
+        counts = {len(plane_images.get(cid) or []) for cid in channel_order}
+        if len(counts) == 1 and 0 not in counts:
+            planes = _z_planes(ctx)[: counts.pop()]
+            jobs = [
+                (
+                    {cid: plane_images[cid][k] for cid in channel_order},
+                    # The raw planes' own layout, relative to the group folder.
+                    _plane_path(ctx, None, z_idx, filename).relative_to(ctx.output_path).as_posix(),
+                )
+                for k, (z_idx, _offset) in enumerate(planes)
+            ]
     try:
-        submit_tile_reconstruction(
-            channel_images=channel_images,
-            channel_order=[entry["id"] for entry in channel_plan],
-            reconstruction_cfg=recon_cfg,
-            output_path=ctx.output_path,
-            # A time-lapse keeps each timepoint's derived tiles in t{tt}/ of each folder.
-            filename=_timepoint_filename(ctx, filename),
-            pixel_size_um=ctx.hardware.get_pixel_size_um(),
-            write_pool=ctx.write_pool,
-            ome_writer=_write_derived_polscope_tile,
-            # The divide was skipped for this modality, so the tiles are raw.
-            raw_tiles_flat_fielded=False,
-            background_images=ctx.channel_background_images or None,
-            lc_state_readback=getattr(ctx, "_lc_state_readback", None),
-            camera=getattr(ctx, "_lc_camera", None),
-            camera_problems=getattr(ctx, "_lc_camera_problems", None),
-            lc_adapter_wavelength_nm=getattr(ctx, "_lc_adapter_wavelength_nm", None),
-            background_provenance=ctx.lcps_background_provenance or None,
-            drift_log=getattr(ctx, "lcps_drift", None),
-            logger_=ctx.logger,
-        )
+        for images, out_name in jobs:
+            _submit_lcpolscope_reconstruction(ctx, recon_cfg, channel_order, images, out_name)
     except ReconstructionRefused as e:
         if not getattr(ctx, "_lcps_refusal_logged", False):
             ctx.logger.error(
@@ -8537,6 +8544,33 @@ def _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filena
                 e,
             )
             ctx._lcps_refusal_logged = True
+
+
+def _submit_lcpolscope_reconstruction(ctx, recon_cfg, channel_order, images, out_name) -> None:
+    """One ``submit_tile_reconstruction`` call for one set of state images."""
+    from microscope_command_server.modality.lcpolscope import submit_tile_reconstruction
+
+    submit_tile_reconstruction(
+        channel_images=images,
+        channel_order=channel_order,
+        reconstruction_cfg=recon_cfg,
+        output_path=ctx.output_path,
+        # A time-lapse keeps each timepoint's derived tiles in t{tt}/ of each folder.
+        filename=out_name,
+        pixel_size_um=ctx.hardware.get_pixel_size_um(),
+        write_pool=ctx.write_pool,
+        ome_writer=_write_derived_polscope_tile,
+        # The divide was skipped for this modality, so the tiles are raw.
+        raw_tiles_flat_fielded=False,
+        background_images=ctx.channel_background_images or None,
+        lc_state_readback=getattr(ctx, "_lc_state_readback", None),
+        camera=getattr(ctx, "_lc_camera", None),
+        camera_problems=getattr(ctx, "_lc_camera_problems", None),
+        lc_adapter_wavelength_nm=getattr(ctx, "_lc_adapter_wavelength_nm", None),
+        background_provenance=ctx.lcps_background_provenance or None,
+        drift_log=getattr(ctx, "lcps_drift", None),
+        logger_=ctx.logger,
+    )
 
 
 def _acquire_tile_channels(
@@ -8592,6 +8626,8 @@ def _acquire_tile_channels(
     # Final 2D image per channel, retained only for modalities that combine the
     # channels into a derived product (LC-PolScope). Empty and unused otherwise.
     channel_images: dict = {}
+    # Every channel's Z planes, for an LC-PolScope Z-stack that keeps planes (no projection).
+    plane_images: dict = {}
 
     for ch_entry in channel_plan:
         apply_channel_hardware_state(
@@ -8704,6 +8740,8 @@ def _acquire_tile_channels(
                 ctx.image_count += 1
                 ctx.update_progress(ctx.image_count, ctx.total_images)
 
+        if ctx.z_stack_enabled and z_stack_planes:
+            plane_images[ch_id] = z_stack_planes
         # Z-stack projection per channel: reduce planes to single 2D image
         if ctx.z_stack_enabled and ctx.projection_fn is not None and z_stack_planes:
             projected = ctx.projection_fn(z_stack_planes)
@@ -8764,7 +8802,7 @@ def _acquire_tile_channels(
         else:
             ctx.channel_consecutive_saturated[ch_id] = 0
 
-    _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filename)
+    _maybe_reconstruct_lcpolscope_tile(ctx, channel_plan, channel_images, filename, plane_images)
 
     tile_stats.pop("__counts__", None)
     return tile_worst_sat, tile_role_sat, tile_stats

@@ -141,3 +141,49 @@ def test_the_dialog_choice_reaches_the_reconstruction(monkeypatch):
     )
     workflow._maybe_reconstruct_lcpolscope_tile(ctx, [{"id": "State0"}], {}, "0.tif")
     assert seen["display_colormap"] == "hsv"
+
+
+@pytest.mark.parametrize(
+    "timepoints, expected",
+    [
+        (1, ["z000/0.tif", "z001/0.tif", "z002/0.tif"]),
+        (3, ["t002/z000/0.tif", "t002/z001/0.tif", "t002/z002/0.tif"]),
+    ],
+)
+def test_a_z_stack_that_keeps_planes_reconstructs_each_plane(
+    monkeypatch, tmp_path, timepoints, expected
+):
+    # LC-PolScope 2026-12-05: an 11-plane stack with no projection refused reconstruction
+    # ("missing state image(s) ... have []"), so it got raw states only.
+    from types import SimpleNamespace
+
+    from microscope_command_server.acquisition import workflow
+    from microscope_command_server.modality import lcpolscope
+
+    calls = []
+    monkeypatch.setattr(
+        lcpolscope,
+        "submit_tile_reconstruction",
+        lambda **kw: calls.append((kw["filename"], dict(kw["channel_images"]))),
+    )
+    ctx = SimpleNamespace(
+        modality="lcpolscope",
+        params={},
+        ppm_settings={"modalities": {"lcpolscope": {"reconstruction": {}}}},
+        output_path=tmp_path,
+        hardware=SimpleNamespace(get_pixel_size_um=lambda: 0.27),
+        write_pool=None,
+        channel_background_images=None,
+        lcps_background_provenance=None,
+        logger=None,
+        z_offsets=[-1.0, 0.0, 1.0],
+        preserve_z_planes=True,
+        n_timepoints=timepoints,
+        current_timepoint=2,
+    )
+    planes = {"State0": ["a0", "a1", "a2"], "State1": ["b0", "b1", "b2"]}
+    workflow._maybe_reconstruct_lcpolscope_tile(
+        ctx, [{"id": "State0"}, {"id": "State1"}], {}, "0.tif", planes
+    )
+    assert [name for name, _ in calls] == expected
+    assert calls[1][1] == {"State0": "a1", "State1": "b1"}
