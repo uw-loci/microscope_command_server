@@ -68,8 +68,8 @@ def confirm_exposure(hardware, requested_ms: float, what: str) -> None:
         return
     raise ExposureNotApplied(
         f"The camera is at {actual:.4g} ms after being set to {requested_ms:.4g} ms for {what}."
-        " Its Micro-Manager device has stopped applying exposure changes (seen on the Hamamatsu"
-        ' after "Unknown error in the device"): restart Micro-Manager, then reconnect.'
+        " The camera or its Micro-Manager device has stopped applying exposure changes:"
+        " restart Micro-Manager or the camera, then reconnect."
         " Nothing was recorded at the wrong exposure."
     )
 

@@ -14,6 +14,8 @@ import logging
 
 import numpy as np
 
+from microscope_command_server.server.stuck_call import report_if_stuck
+
 logger = logging.getLogger(__name__)
 
 
@@ -321,7 +323,8 @@ def handle_strtseq(conn, client, hardware, settings, **kwargs):
     """
     logger.info("Client %s requested start continuous acquisition", client.addr)
     try:
-        hardware.start_continuous_acquisition()
+        with report_if_stuck("starting the camera's continuous acquisition", log=logger):
+            hardware.start_continuous_acquisition()
         conn.sendall(b"ACK_____")
         logger.info("Continuous sequence acquisition started")
     except Exception as e:
@@ -346,7 +349,8 @@ def handle_stopseq(conn, client, hardware, settings, **kwargs):
         sequence_op_lock.acquire()
     try:
         logger.info("STOPSEQ: calling hardware.stop_continuous_acquisition() for %s", client.addr)
-        hardware.stop_continuous_acquisition()
+        with report_if_stuck("stopping the camera's continuous acquisition", log=logger):
+            hardware.stop_continuous_acquisition()
         logger.info("STOPSEQ: hardware.stop_continuous_acquisition() returned for %s", client.addr)
         conn.sendall(b"ACK_____")
         logger.info("Continuous sequence acquisition stopped")
