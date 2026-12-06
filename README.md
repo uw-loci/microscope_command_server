@@ -856,6 +856,29 @@ microscope_control `8a1affe` or later. QPSC asks every 3 s while connected, show
 a **Microscope Server Errors** window, and the Live Viewer shows a red line such as *Server
 connected; Stage not responding since 12:40*.
 
+### A hardware call that does not return
+
+A call into Micro-Manager that never returns blocks its connection and every later command that
+needs the same device, `HWSTAT` on that connection included. `server/stuck_call.py`
+(`report_if_stuck`) logs one ERROR when the camera's continuous acquisition has not started or
+stopped within 15 s, naming the call and saying to restart Micro-Manager or the hardware, then the
+server. Nothing is interrupted: the call cannot be cancelled from Python. QPSC shows its own
+"not answered for 15 s" line and, after its reconnect attempts, the *Microscope Server
+Unresponsive* dialog. Tests: `tests/test_stuck_call.py`.
+
+## The camera's exposure is confirmed before an image is recorded
+
+After the exposure is set for a state image (both channel tile paths), a drift-reference image, a
+channel background or the LC calibration, `calibration/camera_checks.confirm_exposure` reads it
+back and raises `ExposureNotApplied` when the camera reports a value more than 5% or 0.05 ms from
+the request. The acquisition then fails with that message instead of recording at another
+exposure; an exposure that cannot be read back is logged and accepted. On 2026-12-04 a camera
+stayed at 10 ms for twelve hours after a device error while 141.5 ms was set for every image.
+`microscope_control` 78cb7b8 or later makes the same check inside `PycromanagerCamera.set_exposure`
+(`CameraExposureError`), which also covers autofocus and Live. The camera recorded with a run and
+with a background is read after the state exposure is set. Tests:
+`tests/test_exposure_confirmation.py`.
+
 ## White balance per background profile (--wb-folder)
 
 PPM white balance (per-angle and simple) is stored scope-wide in
@@ -1667,6 +1690,23 @@ check applies to either value: a target on the sample side is refused rather tha
 The `STRMAFZ` command supports multiple autofocus strategies. The default
 edge-retry walk is always available; an alternative approach-from-safe-Z strategy
 can be enabled via parameters measured during a separate validation run.
+
+### Where the starting focus is recorded, and a sweep that finds no focus
+
+The pre-acquisition autofocus may run on another tile than the one planned: when the planned tile
+fails the tissue check, the search moves to a tissue tile. Its Z is recorded in the seed list and
+the focus surface at the position it ran on, and the planned tile is marked focused only when the
+search stayed on it (`_on_planned_tile`, 50 um). Recording it at the planned tile seeded that
+tile's neighbors with a Z from 10 mm away on a tilted slide (2026-12-04).
+
+A per-tile sweep drift check that cannot bracket focus leaves Z where it started and says so
+through `outcome_out`. The acquisition treats that as a failed focus: `af_type` is `sweep_held`,
+`af_failed` is true, the Z is not used as a seed for other tiles, a WARNING names the position,
+and the run ends with `Focus not found at N position(s) ...`. The tile is still acquired at that
+Z. Tests: `tests/test_initial_focus_record.py`.
+
+The end-of-run saturation summary counts channel and single-image frames as well as polarizer
+angles (`SaturationMonitor.record_channel`; `tests/test_saturation_summary_channels.py`).
 
 ### Refused while an acquisition is running
 
