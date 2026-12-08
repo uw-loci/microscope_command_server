@@ -721,6 +721,13 @@ Refusals do not abort the acquisition. Raw state images are still saved, so the
 run can be reconstructed offline afterwards, and a refusal is logged once per
 acquisition rather than once per tile.
 
+When reconstruction does not run for a tile (a refusal, or incomplete reconstruction
+settings), the server writes `RECONSTRUCTION_NOT_RUN.txt` into the acquisition's tile
+folder, once per acquisition, with the reason. The file means at least one tile of that
+run has no `retardance/` or `orientation/` maps. QPSC asks before deleting tiles from a run
+that has this file, because the raw state images are then the only copy the maps can
+be computed from.
+
 ### Output File Layout
 
 Derived retardance and orientation maps are written to sibling directories
