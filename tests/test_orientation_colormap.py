@@ -187,3 +187,45 @@ def test_a_z_stack_that_keeps_planes_reconstructs_each_plane(
     )
     assert [name for name, _ in calls] == expected
     assert calls[1][1] == {"State0": "a1", "State1": "b1"}
+
+
+def test_a_marker_is_left_in_the_tile_folder_when_reconstruction_does_not_run(
+    monkeypatch, tmp_path
+):
+    # QPSC asks before deleting tiles from a run that has this file: the server said the raw
+    # states were "still being saved, so this run can be reconstructed offline" and the tiles
+    # were deleted eight minutes later (2026-12-05).
+    from types import SimpleNamespace
+
+    from microscope_command_server.acquisition import workflow
+    from microscope_command_server.modality import lcpolscope
+
+    def refuse(**kw):
+        raise lcpolscope.ReconstructionRefused("Tile 0.tif is missing state image(s)")
+
+    monkeypatch.setattr(lcpolscope, "submit_tile_reconstruction", refuse)
+    import logging
+
+    ctx = SimpleNamespace(
+        modality="lcpolscope",
+        params={},
+        ppm_settings={"modalities": {"lcpolscope": {"reconstruction": {}}}},
+        output_path=tmp_path,
+        hardware=SimpleNamespace(get_pixel_size_um=lambda: 0.27),
+        write_pool=None,
+        channel_background_images=None,
+        lcps_background_provenance=None,
+        logger=logging.getLogger("t"),
+    )
+    workflow._maybe_reconstruct_lcpolscope_tile(ctx, [{"id": "State0"}], {}, "0.tif")
+    marker = tmp_path / workflow.RECONSTRUCTION_NOT_RUN_FILE
+    assert "Reason: Tile 0.tif is missing state image(s)" in marker.read_text()
+
+    # A skipped (not queued) reconstruction leaves it too.
+    other = tmp_path / "skipped"
+    other.mkdir()
+    fresh = {k: v for k, v in vars(ctx).items() if not k.startswith("_")}
+    ctx2 = SimpleNamespace(**{**fresh, "output_path": other})
+    monkeypatch.setattr(lcpolscope, "submit_tile_reconstruction", lambda **kw: False)
+    workflow._maybe_reconstruct_lcpolscope_tile(ctx2, [{"id": "State0"}], {}, "0.tif")
+    assert (other / workflow.RECONSTRUCTION_NOT_RUN_FILE).exists()

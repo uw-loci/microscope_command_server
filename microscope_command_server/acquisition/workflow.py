@@ -8626,7 +8626,13 @@ def _maybe_reconstruct_lcpolscope_tile(
             ]
     try:
         for images, out_name in jobs:
-            _submit_lcpolscope_reconstruction(ctx, recon_cfg, channel_order, images, out_name)
+            queued = _submit_lcpolscope_reconstruction(
+                ctx, recon_cfg, channel_order, images, out_name
+            )
+            if queued is False:
+                _mark_reconstruction_not_run(
+                    ctx, "the reconstruction settings are incomplete (see the server log)"
+                )
     except ReconstructionRefused as e:
         if not getattr(ctx, "_lcps_refusal_logged", False):
             ctx.logger.error(
@@ -8635,13 +8641,35 @@ def _maybe_reconstruct_lcpolscope_tile(
                 e,
             )
             ctx._lcps_refusal_logged = True
+        _mark_reconstruction_not_run(ctx, str(e))
 
 
-def _submit_lcpolscope_reconstruction(ctx, recon_cfg, channel_order, images, out_name) -> None:
-    """One ``submit_tile_reconstruction`` call for one set of state images."""
+#: Written in a region's tile folder when its derived images were not made. QPSC asks the
+#: operator before deleting tiles from a run that has one.
+RECONSTRUCTION_NOT_RUN_FILE = "RECONSTRUCTION_NOT_RUN.txt"
+
+
+def _mark_reconstruction_not_run(ctx, reason: str) -> None:
+    """Write the marker once per acquisition; a failure to write is logged, never raised."""
+    if getattr(ctx, "_reconstruction_marker_written", False) or ctx.output_path is None:
+        return
+    ctx._reconstruction_marker_written = True
+    try:
+        text = (reason or "").encode("ascii", errors="replace").decode("ascii")
+        (Path(ctx.output_path) / RECONSTRUCTION_NOT_RUN_FILE).write_text(
+            "Retardance and orientation were not computed for this run. The raw state images "
+            "in this folder are the only copy they can be computed from.\nReason: " + text + "\n",
+            encoding="ascii",
+        )
+    except OSError as e:
+        ctx.logger.warning("Could not write %s: %s", RECONSTRUCTION_NOT_RUN_FILE, e)
+
+
+def _submit_lcpolscope_reconstruction(ctx, recon_cfg, channel_order, images, out_name) -> bool:
+    """One ``submit_tile_reconstruction`` call; False when it was skipped, not queued."""
     from microscope_command_server.modality.lcpolscope import submit_tile_reconstruction
 
-    submit_tile_reconstruction(
+    return submit_tile_reconstruction(
         channel_images=images,
         channel_order=channel_order,
         reconstruction_cfg=recon_cfg,
