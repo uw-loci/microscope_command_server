@@ -886,6 +886,23 @@ stayed at 10 ms for twelve hours after a device error while 141.5 ms was set for
 with a background is read after the state exposure is set. Tests:
 `tests/test_exposure_confirmation.py`.
 
+### Trying to recover a stuck camera without restarting Micro-Manager
+
+`python -m microscope_command_server.diagnostics.camera_recovery` connects to the running
+Micro-Manager, sets two test exposures (50 and 100 ms by default), reads each back and snaps. If
+the camera does not apply them, it tries these steps in order and checks again after each:
+
+1. stop any running sequence and send the exposure again;
+2. write every settable camera property back with its current value;
+3. unload the camera device, load and initialize it again, and restore its properties;
+4. only with `--full-reload <file.cfg>`: unload every device and load the hardware configuration.
+
+It stops at the first step after which the camera applies settings, prints which one, and writes
+the report to `camera_recovery_<time>.txt`. `--force` runs every step on a healthy camera, to
+rehearse them. Run it with the server idle (no acquisition, Live off). It is a diagnostic: the
+server does not call it. Whether any step clears the stuck state on the ORCA-Flash4.0 has not been
+tested. Tests (fake core): `tests/test_camera_recovery_tool.py`.
+
 ## White balance per background profile (--wb-folder)
 
 PPM white balance (per-angle and simple) is stored scope-wide in
