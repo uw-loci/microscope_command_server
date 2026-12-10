@@ -7066,6 +7066,16 @@ def _z_planes(ctx: AcquisitionContext) -> List[Tuple[int, float]]:
     return list(enumerate(ctx.z_offsets))
 
 
+def _return_to_stack_center(ctx: AcquisitionContext, center_z: float) -> None:
+    """Move Z back to the plane a tile's stack was centered on.
+
+    The sweep ends on its last plane. The next tile or timepoint takes the Z it finds as its
+    center, so without this every stack sits higher than the one before.
+    """
+    if ctx.z_stack_enabled:
+        ctx.hardware.move_to_position(Position(z=center_z))
+
+
 def _z_plane_count(ctx: AcquisitionContext) -> int:
     """Planes in the whole stack (for log lines), whichever one is being visited."""
     return len(ctx.z_offsets)
@@ -7506,7 +7516,7 @@ def _acquire_tile_angles_angle_outer(
             params.get("z_projection", "max"),
             len(z_stack_images),
         )
-        hardware.move_to_position(Position(z=center_z))
+    _return_to_stack_center(ctx, center_z)
 
     # Birefringence creation -- identical to the default body.
     positive_angles = [a for a in angle_images if a > 0 and a != 90]
@@ -7939,7 +7949,7 @@ def _acquire_tile_angles(
             params.get("z_projection", "max"),
             len(z_stack_images),
         )
-        hardware.move_to_position(Position(z=center_z))
+    _return_to_stack_center(ctx, center_z)
 
     # Create birefringence image
     positive_angles = [a for a in angle_images if a > 0 and a != 90]
@@ -9059,8 +9069,7 @@ def _acquire_tile_single(
             ctx.params.get("z_projection", "max"),
             len(z_stack_planes),
         )
-        # Return Z to center position for next tile
-        hardware.move_to_position(Position(z=center_z))
+    _return_to_stack_center(ctx, center_z)
 
     try:
         image_path = _tile_dir(ctx, None) / filename

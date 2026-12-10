@@ -426,6 +426,13 @@ to control Z-stack (axial) image acquisition and output format.
 
 ### Z-stack parameters
 
+A stack is centered on the Z the stage is at when the tile's images start (after autofocus, when
+it runs). Every tile routine returns Z to that center when the stack ends, with or without a
+projection, so the next tile or timepoint starts from the same plane. Before 2026-12-10 the
+single-image and angle routines returned only when a projection was computed; with the planes
+kept, each stack sat half a range above the previous one. Test:
+`tests/test_zstack_returns_to_center.py`.
+
 - `--z-stack true|false` -- Enable Z-stack acquisition (acquire multiple planes
   at different focal depths). Default: `false`. When enabled, requires
   `--z-start`, `--z-end`, and `--z-step`.

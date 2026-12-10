@@ -101,6 +101,23 @@ def test_second_connection_is_refused_while_another_client_acquires(blocking_sta
     assert states[ADDR_MAIN] == blocking_state, "the running acquisition must be left alone"
 
 
+def test_a_run_that_is_still_stopping_refuses_a_new_one_from_the_same_connection():
+    # Acquire, cancel, acquire again within a second or two: the first run's thread has not
+    # seen the cancel yet. Admitting the second one cleared the shared cancel flag, so the
+    # first run carried on and both drove the stage (PPM, 2026-12-10).
+    states = {ADDR_MAIN: AcquisitionState.CANCELLING, ADDR_AUX: AcquisitionState.IDLE}
+    kwargs = make_kwargs(states)
+    kwargs["acquisition_cancel_events"][ADDR_MAIN].set()
+    conn = FakeConn(b"--sample Test ENDOFSTR")
+
+    thread = handle_acquire(conn, None, None, None, addr=ADDR_MAIN, **kwargs)
+
+    assert thread is None, "no second run while the first is still stopping"
+    assert states[ADDR_MAIN] == AcquisitionState.CANCELLING
+    assert kwargs["acquisition_cancel_events"][ADDR_MAIN].is_set(), "the cancel must stay requested"
+    assert conn.sent.decode().strip() == "BUSY:CANCELLING"
+
+
 def test_refusal_is_answered_rather_than_left_hanging():
     # The client blocks on a 16-byte acknowledgment and requires it to begin with
     # "STARTED". Returning silently would leave it waiting on an acquisition that
@@ -178,7 +195,7 @@ def test_a_refused_acquire_drains_the_message_body(blocking_state):
     states = {ADDR_MAIN: AcquisitionState.IDLE, ADDR_AUX: blocking_state}
     conn = FakeConn(b"--yaml D:/x/config_PPM.yml --sample Test ENDOFSTR")
     handle_acquire(conn, None, None, None, addr=ADDR_MAIN, **make_kwargs(states))
-    assert conn.sent.startswith(b"BUSY:ACQUIRING")
+    assert conn.sent.startswith(b"BUSY:")
     assert conn.recv_calls >= 1
     assert conn.unread == b""
     # And the socket is handed back blocking, as the dispatch loop expects.

@@ -81,17 +81,16 @@ def handle_acquire(conn, client, hardware, settings, **kwargs):
     # while the other was mid-run.
     admission_lock = kwargs.get("acquisition_admission_lock")
     busy_addr = None
+    in_flight = (AcquisitionState.RUNNING, AcquisitionState.CANCELLING)
     if admission_lock is not None:
         with admission_lock:
+            # This connection's own state counts too: a run that was canceled is still
+            # driving the stage until its thread notices, and starting another one here
+            # clears the cancel flag the two would share.
             for other_addr, other_state in acquisition_states.items():
-                if other_addr != addr and other_state in (
-                    AcquisitionState.RUNNING,
-                    AcquisitionState.CANCELLING,
-                ):
+                if other_state in in_flight:
                     busy_addr = other_addr
                     break
-            if busy_addr is None and acquisition_states[addr] == AcquisitionState.RUNNING:
-                busy_addr = addr
             if busy_addr is None:
                 acquisition_states[addr] = AcquisitionState.RUNNING
                 acquisition_progress[addr] = (0, 0)
@@ -104,24 +103,27 @@ def handle_acquire(conn, client, hardware, settings, **kwargs):
             "guard, which cannot prevent two clients from acquiring at once"
         )
         with acquisition_locks[addr]:
-            if acquisition_states[addr] == AcquisitionState.RUNNING:
+            if acquisition_states[addr] in in_flight:
                 busy_addr = addr
             else:
                 acquisition_states[addr] = AcquisitionState.RUNNING
                 acquisition_progress[addr] = (0, 0)
 
     if busy_addr is not None:
+        stopping = acquisition_states[busy_addr] == AcquisitionState.CANCELLING
         logger.error(
-            "REJECTED acquisition from %s: an acquisition is already running for %s. "
+            "REJECTED acquisition from %s: an acquisition is %s for %s. "
             "The microscope serves one acquisition at a time.",
             addr,
+            "still stopping after a cancel" if stopping else "already running",
             busy_addr,
         )
         # Answer explicitly. The client requires an ack beginning with "STARTED",
         # so this makes it fail loudly and immediately; returning silently would
         # leave it waiting on a socket read for an acquisition that will never run.
         try:
-            conn.sendall("BUSY:ACQUIRING".ljust(16)[:16].encode())
+            reply = "BUSY:CANCELLING" if stopping else "BUSY:ACQUIRING"
+            conn.sendall(reply.ljust(16)[:16].encode())
         except OSError as e:
             logger.warning("Could not send BUSY response to %s: %s", addr, e)
         _drain_rejected_message(conn, addr)
