@@ -83,3 +83,39 @@ def test_single_image_stack_ends_at_its_center(tmp_path, monkeypatch, projection
 
     assert max(hardware.z_moves) == pytest.approx(-25.6), "the stack reached its top plane"
     assert hardware.z == pytest.approx(-26.0), "Z is back at the center after the stack"
+
+
+def test_a_stack_center_from_the_dialog_is_used_only_with_autofocus_off():
+    log = logging.getLogger("test")
+    stack = {"z_center": -26.0, "z_start": -0.5, "z_end": 0.5}
+
+    assert workflow._stack_center_for_run({**stack, "af_disabled": True}, True, log) == -26.0
+    assert (
+        workflow._stack_center_for_run(stack, True, log) is None
+    ), "autofocus on: follow the focus"
+    assert workflow._stack_center_for_run({**stack, "af_disabled": True}, False, log) is None
+    assert workflow._stack_center_for_run({"af_disabled": True}, True, log) is None
+
+
+def test_the_stage_goes_to_the_stack_center_before_a_tiles_images():
+    hardware = FakeHardware(z=-20.0)
+    ctx = types.SimpleNamespace(hardware=hardware, z_center=-26.0)
+
+    workflow._move_to_stack_center(ctx, revisit=False, needs_af=False)
+    assert hardware.z == -26.0
+
+    hardware.z = -25.0
+    workflow._move_to_stack_center(ctx, revisit=True, needs_af=False)
+    workflow._move_to_stack_center(ctx, revisit=False, needs_af=True)
+    assert hardware.z == -25.0, "a revisit and a freshly focused tile are left alone"
+
+    workflow._move_to_stack_center(types.SimpleNamespace(hardware=hardware), False, False)
+    assert hardware.z == -25.0, "no center set: the stack is centered where the stage is"
+
+
+def test_the_acquisition_message_carries_the_stack_center():
+    params = workflow.parse_acquisition_message(
+        "--yaml c.yml --projects p --sample s --scan-type ppm_20x_1 --region bounds "
+        "--z-stack --z-start -0.5 --z-end 0.5 --z-step 0.2 --z-center -26.4 --af-disabled"
+    )
+    assert params["z_center"] == -26.4

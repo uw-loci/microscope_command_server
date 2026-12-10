@@ -439,6 +439,11 @@ planes are projected, so the next tile or timepoint starts from the same plane.
   (e.g., `+5.0`) to acquire below the focal plane.
 - `--z-step <um>` -- Distance between successive planes (micrometers). Typical
   values: `0.5` to `2.0` depending on sample refractive index and objective.
+- `--z-center <um>` -- Stage Z every stack is centered on (absolute, micrometers). Optional.
+  Applied only together with `--af-disabled`: the stage moves there before each tile's
+  images. With autofocus on it is ignored and logged, and each stack is centered on the focus
+  found at its tile. Without it, a stack is centered on the Z the stage is at when the tile's
+  images start. Recorded as `z_center_um` in the acquisition record.
 
 The server computes the number of planes as `ceil(|z_end - z_start| / z_step)`.
 

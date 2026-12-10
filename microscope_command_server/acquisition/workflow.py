@@ -1581,6 +1581,7 @@ def write_acquisition_metadata(
                 "z_start_um": params.get("z_start"),
                 "z_end_um": params.get("z_end"),
                 "z_step_um": params.get("z_step"),
+                "z_center_um": params.get("z_center"),
                 "z_pixel_size_um": params.get("z_pixel_size_um"),
                 "projection": params.get("z_projection"),
             }
@@ -2584,6 +2585,9 @@ def parse_acquisition_message(message: str) -> dict:
             elif parts[i] == "--z-step" and i + 1 < len(parts):
                 params["z_step"] = float(parts[i + 1])
                 i += 2
+            elif parts[i] == "--z-center" and i + 1 < len(parts):
+                params["z_center"] = float(parts[i + 1])
+                i += 2
             elif parts[i] == "--z-pixel-size" and i + 1 < len(parts):
                 params["z_pixel_size_um"] = float(parts[i + 1])
                 i += 2
@@ -2873,6 +2877,9 @@ class AcquisitionContext:
     # -- Z-stack --
     z_stack_enabled: bool = False
     z_offsets: list = field(default_factory=lambda: [0.0])
+    # Stage Z every stack is centered on when autofocus is off; None centers each stack on
+    # the Z the stage is at when the tile's images start.
+    z_center: Optional[float] = None
     projection_fn: Optional[Callable] = None
     save_raw_tiles: bool = False
     # When True (z_projection == "none"), individual Z-planes are written out
@@ -3196,6 +3203,8 @@ def _acquire_position(
     # User chose to skip this tile during hardware error recovery
     if af_type == "skipped":
         return False
+
+    _move_to_stack_center(ctx, revisit, needs_af)
 
     # The tile's recorded stage position is read only once XY has
     # settled (_record_settled_tile_position). A non-AF tile's XY move
@@ -4444,6 +4453,7 @@ def _prepare_acquisition(
         ppm_high_bit_input_max=ppm_high_bit_input_max,
         z_stack_enabled=z_stack_enabled,
         z_offsets=z_offsets,
+        z_center=_stack_center_for_run(params, z_stack_enabled, logger),
         projection_fn=projection_fn,
         save_raw_tiles=save_raw_tiles,
         preserve_z_planes=preserve_z_planes,
@@ -7064,6 +7074,44 @@ def _z_planes(ctx: AcquisitionContext) -> List[Tuple[int, float]]:
     if plane_only is not None:
         return [plane_only]
     return list(enumerate(ctx.z_offsets))
+
+
+def _stack_center_for_run(params: dict, z_stack_enabled: bool, logger) -> Optional[float]:
+    """The stage Z the client asked every stack to be centered on, or None.
+
+    Used only for a Z-stack with autofocus off: with autofocus on, each stack is centered
+    on the focus found at its tile.
+    """
+    center = params.get("z_center")
+    if center is None or not z_stack_enabled:
+        return None
+    if not params.get("af_disabled"):
+        logger.info(
+            "Z-stack center Z=%.2f um ignored: autofocus is on, so each stack is centered on "
+            "the focus found at its tile.",
+            center,
+        )
+        return None
+    offsets = (params.get("z_start"), params.get("z_end"))
+    logger.info(
+        "Z-stack centered on stage Z=%.2f um (planes from %.2f to %.2f um), set in the "
+        "acquisition dialog; autofocus is off.",
+        center,
+        center + (offsets[0] or 0.0),
+        center + (offsets[1] or 0.0),
+    )
+    return float(center)
+
+
+def _move_to_stack_center(ctx: AcquisitionContext, revisit: bool, needs_af: bool) -> None:
+    """Before a tile's images: put Z on the stack center the client set, when there is one.
+
+    Skipped on a revisit (Z is already there) and on a tile that was just autofocused.
+    """
+    center = getattr(ctx, "z_center", None)
+    if center is None or revisit or needs_af:
+        return
+    ctx.hardware.move_to_position(Position(z=center))
 
 
 def _return_to_stack_center(ctx: AcquisitionContext, center_z: float) -> None:
