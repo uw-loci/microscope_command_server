@@ -427,11 +427,8 @@ to control Z-stack (axial) image acquisition and output format.
 ### Z-stack parameters
 
 A stack is centered on the Z the stage is at when the tile's images start (after autofocus, when
-it runs). Every tile routine returns Z to that center when the stack ends, with or without a
-projection, so the next tile or timepoint starts from the same plane. Before 2026-12-10 the
-single-image and angle routines returned only when a projection was computed; with the planes
-kept, each stack sat half a range above the previous one. Test:
-`tests/test_zstack_returns_to_center.py`.
+it runs). Every tile routine returns Z to that center when the stack ends, whether or not the
+planes are projected, so the next tile or timepoint starts from the same plane.
 
 - `--z-stack true|false` -- Enable Z-stack acquisition (acquire multiple planes
   at different focal depths). Default: `false`. When enabled, requires
@@ -1752,6 +1749,11 @@ FAILED:busy: an acquisition is running for <addr>; refusing to move the focus st
 
 and nothing moves. Wait for the acquisition to finish, or send a cancel and wait for it to
 complete, then re-issue the autofocus command.
+
+`ACQUIRE` is refused in the same way. While a canceled run is still stopping (its thread has not
+yet reached the cancel check), any client's new acquisition is refused with the reply
+`BUSY:CANCELLING`; once that run has stopped, the next acquisition starts normally. A refusal
+because another run is simply in progress replies `BUSY:ACQUIRING`.
 
 ### Live is stopped for the scan and restarted after it
 
