@@ -72,6 +72,7 @@ LENGTH_PREFIXED_REPLIES: Dict[str, Tuple[int, str]] = {
     "CONFIG": (8, "!I"),
     "MMPRESET": (0, "!I"),
     "HWSTAT": (0, "!I"),
+    "DARKFRM": (0, "!I"),
     "AFTRACE": (0, "!I"),
 }
 

@@ -872,6 +872,20 @@ microscope_control `8a1affe` or later. QPSC asks every 3 s while connected, show
 a **Microscope Server Errors** window, and the Live Viewer shows a red line such as *Server
 connected; Stage not responding since 12:40*.
 
+## Dark frame with the light blocked by hand (DARKFRM)
+
+For a microscope with no lamp or shutter the server can switch (the LC-PolScope). The operator
+blocks the light, then QPSC sends `DARKFRM` with a 4-byte big-endian length plus UTF-8 JSON
+`{"output": folder, "exposure_ms": ms (0 or less: the camera's current), "frames": 1-200,
+"label": "lamp_off" or "covered", "note": text}`. The server snaps the frames at that exposure,
+puts the exposure back, and writes `dark_<label>_<time>.tif` (the mean frame, float32) and
+`dark_<label>_<time>.json` into the folder. The reply (same framing) is the JSON: `mean`,
+`median`, `spatial_std` (across the mean frame), `temporal_noise` (each pixel's standard
+deviation across the frames, averaged over pixels), `min`, `max`, `frame_means`, `exposure_ms`,
+`frames`, `label`, `note`, `image_path`, `json_path`; or `{"error": reason}`. Refused while an
+acquisition runs. Implementation: `server/handlers/dark_frame.py`; tests:
+`tests/test_dark_frame.py`.
+
 ### A hardware call that does not return
 
 A call into Micro-Manager that never returns blocks its connection and every later command that
