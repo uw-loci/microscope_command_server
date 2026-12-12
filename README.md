@@ -881,9 +881,10 @@ blocks the light, then QPSC sends `DARKFRM` with a 4-byte big-endian length plus
 puts the exposure back, and writes `dark_<label>_<time>.tif` (the mean frame, float32) and
 `dark_<label>_<time>.json` into the folder. The reply (same framing) is the JSON: `mean`,
 `median`, `spatial_std` (across the mean frame), `temporal_noise` (each pixel's standard
-deviation across the frames, averaged over pixels), `min`, `max`, `frame_means`, `exposure_ms`,
-`frames`, `label`, `note`, `image_path`, `json_path`; or `{"error": reason}`. Refused while an
-acquisition runs. Implementation: `server/handlers/dark_frame.py`; tests:
+deviation across the frames, averaged over pixels; null for one frame), `min`, `max`,
+`brightest_single_frame_pixel`, `frame_means`, `exposure_ms`, `frames`, `label`, `note`,
+`camera_dtype`, `height`, `width`, `taken_at`, `image_path`, `json_path`; or `{"error": reason}`.
+Refused while an acquisition runs. Implementation: `server/handlers/dark_frame.py`; tests:
 `tests/test_dark_frame.py`.
 
 ### A hardware call that does not return
