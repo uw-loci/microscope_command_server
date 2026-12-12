@@ -396,6 +396,44 @@ def test_corrected_copies_carry_the_specimen_alone(tmp_path):
     assert len(lines) == 12
 
 
+def test_a_time_lapse_keeps_every_timepoint_apart(tmp_path):
+    """The same tile at three timepoints gives three records and three corrected copies, each
+    under its own t###/ folder and corrected for the leftover at its own time."""
+    pytest.importorskip("polscope_library")
+    import tifffile
+
+    from microscope_command_server.acquisition.workflow import _timepoint_filename
+    from microscope_command_server.modality.lcpolscope import apply_drift_correction
+
+    written = {}
+    writer = _writer(written)
+    log = DriftLog(
+        settings=DriftSettings(tile_glass=True), background_time=0.0, folder=tmp_path / DRIFT_FOLDER
+    )
+    ctx = SimpleNamespace(n_timepoints=3, current_timepoint=0)
+    for t_idx in range(3):
+        ctx.current_timepoint = t_idx
+        for tile in ("0.tif", "1.tif"):
+            minutes = 10 + 20 * t_idx
+            name = _timepoint_filename(ctx, tile)
+            _reconstruct_tile(
+                tmp_path, log, name, (0.3 + 0.0125 * minutes, 15.0), minutes * 60.0, writer
+            )
+    assert sorted(log.tiles) == [f"t{t:03d}/{n}" for t in range(3) for n in ("0.tif", "1.tif")]
+
+    summary = apply_drift_correction(tmp_path, log, writer)
+    assert summary["applied"] and summary["corrected_tiles"] == 6
+    removed = []
+    for t_idx in range(3):
+        corr_path = tmp_path / (DRIFT_PREFIX + "retardance") / f"t{t_idx:03d}" / "0.tif"
+        assert corr_path.is_file()
+        corr = tifffile.imread(corr_path) / 100.0
+        assert np.median(corr[:, 10:50]) < 0.03
+        removed.append(written[str(corr_path)]["polscope.drift_removed_nm"])
+    assert removed[0] < removed[1] < removed[2]
+    assert removed[2] == pytest.approx(0.3 + 0.0125 * 50, abs=0.02)
+
+
 def test_nothing_is_written_without_enough_measurements(tmp_path):
     pytest.importorskip("polscope_library")
     from microscope_command_server.modality.lcpolscope import apply_drift_correction
