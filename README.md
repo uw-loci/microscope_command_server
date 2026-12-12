@@ -876,8 +876,8 @@ connected; Stage not responding since 12:40*.
 
 For a microscope with no lamp or shutter the server can switch (the LC-PolScope). The operator
 blocks the light, then QPSC sends `DARKFRM` with a 4-byte big-endian length plus UTF-8 JSON
-`{"output": folder, "exposure_ms": ms (0 or less: the camera's current), "frames": 1-200,
-"label": "lamp_off" or "covered", "note": text}`. The server snaps the frames at that exposure,
+`{"output": folder, "exposure_ms": ms (0 or less: the camera's current), "frames": 1-200 (default 20),
+"label": "lamp_off" or "covered" (default "dark"), "note": text}`. The server snaps the frames at that exposure,
 puts the exposure back, and writes `dark_<label>_<time>.tif` (the mean frame, float32) and
 `dark_<label>_<time>.json` into the folder. The reply (same framing) is the JSON: `mean`,
 `median`, `spatial_std` (across the mean frame), `temporal_noise` (each pixel's standard
