@@ -3340,6 +3340,7 @@ def _acquisition_workflow(
                                off, stage parked) and only disk work remains.
     """
     ctx = None
+    terminal_state = None
     try:
         # Phase 1-6: Parse message, load configs, setup BG/WB/Z-stack, create dirs
         ctx = _prepare_acquisition(
@@ -3400,12 +3401,26 @@ def _acquisition_workflow(
 
     except _AcquisitionCancelled:
         logger.warning(f"Acquisition cancelled by client {client_addr}")
-        set_state("CANCELLED")
+        terminal_state = ("CANCELLED",)
     except Exception as e:
         logger.error("=== ACQUISITION FAILED ===")
         logger.error(f"Error: {str(e)}", exc_info=True)
-        set_state("FAILED", str(e))
+        terminal_state = ("FAILED", str(e))
     finally:
+        if terminal_state is not None:
+            # Park first, report second: the reported state is what admits the next
+            # acquisition or stage move. The pending tile writes are drained after both.
+            try:
+                if ctx is not None:
+                    _park_microscope(ctx)
+            except Exception as park_error:
+                logger.error(
+                    "Could not park the microscope after the acquisition ended early: %s",
+                    park_error,
+                    exc_info=True,
+                )
+            finally:
+                set_state(*terminal_state)
         if ctx is not None:
             _cleanup_acquisition(ctx)
 
