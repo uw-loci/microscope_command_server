@@ -583,6 +583,12 @@ writes `zstack.ome.tiff`), and for PPM also `zstack_biref.ome.tiff`
 (`zstack_t_biref.ome.tiff` with timepoints): the same birefringence, plane by
 plane.
 
+**Pixel size:** the XY pixel size comes from `acq_profiles.defaults[*].settings.pixel_size_xy_um`
+for the objective and detector pair in the active config. If that pair has no entry, the
+acquisition still runs, but the OME-TIFFs are written without a physical pixel size, so the
+images carry no scale and lengths and areas measured on them are not in micrometers. A WARNING
+in the server log names the entry to add. Earlier versions silently wrote 1.0 um instead.
+
 The stitcher (`qupath-extension-tiles-to-pyramid`) can then assemble all planes
 (and timepoints) into a unified 5D (x, y, z, channel/angle, time) mosaic by
 reading these directory structures.
