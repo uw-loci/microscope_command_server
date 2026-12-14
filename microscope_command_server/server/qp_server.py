@@ -224,6 +224,9 @@ class AcquisitionState(enum.Enum):
 # mosaic comes out scrambled with no error anywhere. Observed 2026-08-06 on OWS3.
 acquisition_admission_lock = threading.Lock()
 
+# How long a disconnect waits for the client's acquisition thread to stop after cancel.
+DISCONNECT_JOIN_TIMEOUT_S = 10
+
 # Global acquisition tracking
 acquisition_states = {}  # addr -> AcquisitionState
 acquisition_progress = {}  # addr -> (current, total)
@@ -327,6 +330,53 @@ def init_pycromanager_with_logger():
         sys.exit(1)
 
 
+def _cancelled_while_waiting_for_operator(complete_event, cancel_event) -> bool:
+    """Block until the operator answers a prompt or the acquisition is cancelled.
+
+    Args:
+        complete_event: set when the client acknowledges the prompt.
+        cancel_event: the acquisition's cancel event.
+
+    Returns:
+        True when the wait ended because of the cancel, False when the operator answered.
+    """
+    while not complete_event.wait(timeout=0.2):
+        if cancel_event.is_set():
+            return True
+    return False
+
+
+def _remove_client_acquisition_state(addr) -> None:
+    """Delete the per-client acquisition entries of a connection that has gone."""
+    for per_client in (
+        acquisition_locks,
+        acquisition_states,
+        acquisition_progress,
+        acquisition_cancel_events,
+        acquisition_failure_messages,
+        acquisition_final_z,
+        acquisition_saturation_summary,
+        time_lapse_warnings,
+        finishing_notices,
+    ):
+        per_client.pop(addr, None)
+
+
+def _remove_client_acquisition_state_when_done(addr, acquisition_thread, lock) -> None:
+    """Wait for an acquisition thread that outlived its connection, then delete its state.
+
+    Args:
+        addr: the disconnected client's address.
+        acquisition_thread: the thread still running that client's acquisition.
+        lock: the client's acquisition lock at disconnect; the state is left alone when a
+            new connection from the same address has replaced it meanwhile.
+    """
+    acquisition_thread.join()
+    if acquisition_locks.get(addr) is lock:
+        logger.info(f"Acquisition of disconnected client {addr} has ended; removing its state")
+        _remove_client_acquisition_state(addr)
+
+
 def acquisitionWorkflow(message, client_addr):
     """Wrapper for acquisition workflow with state management."""
 
@@ -402,16 +452,14 @@ def acquisitionWorkflow(message, client_addr):
         # hang forever -- the cancel path now short-circuits to user_choice
         # ="cancel" even if SKPAF/ACKMF never arrives.
         logger.info("Waiting for manual focus acknowledgment from user...")
-        complete_event = manual_focus_complete_events[client_addr]
-        cancel_event = acquisition_cancel_events[client_addr]
-        while not complete_event.wait(timeout=0.2):
-            if cancel_event.is_set():
-                logger.info(
-                    "Acquisition cancelled while waiting for manual focus; "
-                    "treating as user_choice='cancel'"
-                )
-                manual_focus_user_choice[client_addr] = "cancel"
-                break
+        if _cancelled_while_waiting_for_operator(
+            manual_focus_complete_events[client_addr], acquisition_cancel_events[client_addr]
+        ):
+            logger.info(
+                "Acquisition cancelled while waiting for manual focus; "
+                "treating as user_choice='cancel'"
+            )
+            manual_focus_user_choice[client_addr] = "cancel"
         # Get user's choice
         user_choice = manual_focus_user_choice[client_addr] or "cancel"
         # Clear events for next potential use
@@ -436,7 +484,14 @@ def acquisitionWorkflow(message, client_addr):
         hardware_error_request_events[client_addr].set()
         hardware_error_user_choice[client_addr] = None
         logger.info("Waiting for user to resolve hardware error...")
-        hardware_error_complete_events[client_addr].wait()
+        if _cancelled_while_waiting_for_operator(
+            hardware_error_complete_events[client_addr], acquisition_cancel_events[client_addr]
+        ):
+            logger.info(
+                "Acquisition cancelled while waiting for the hardware error decision; "
+                "treating as user_choice='cancel'"
+            )
+            hardware_error_user_choice[client_addr] = "cancel"
         user_choice = hardware_error_user_choice[client_addr] or "cancel"
         # Clear events
         hardware_error_request_events[client_addr].clear()
@@ -464,16 +519,14 @@ def acquisitionWorkflow(message, client_addr):
         # sent while the dialog is open short-circuits to "cancel" instead
         # of hanging forever.
         logger.info("Waiting for user to resolve saturation prompt...")
-        complete_event = saturation_complete_events[client_addr]
-        cancel_event = acquisition_cancel_events[client_addr]
-        while not complete_event.wait(timeout=0.2):
-            if cancel_event.is_set():
-                logger.info(
-                    "Acquisition cancelled while waiting for saturation "
-                    "decision; treating as user_choice='cancel'"
-                )
-                saturation_user_choice[client_addr] = "cancel"
-                break
+        if _cancelled_while_waiting_for_operator(
+            saturation_complete_events[client_addr], acquisition_cancel_events[client_addr]
+        ):
+            logger.info(
+                "Acquisition cancelled while waiting for saturation "
+                "decision; treating as user_choice='cancel'"
+            )
+            saturation_user_choice[client_addr] = "cancel"
         user_choice = saturation_user_choice[client_addr] or "cancel"
         # Clear events for next potential use
         saturation_request_events[client_addr].clear()
@@ -652,27 +705,24 @@ def handle_client(conn, addr):
         if acquisition_thread and acquisition_thread.is_alive():
             logger.info(f"Cancelling acquisition for disconnected client {addr}")
             acquisition_cancel_events[addr].set()
-            acquisition_thread.join(timeout=10)
+            acquisition_thread.join(timeout=DISCONNECT_JOIN_TIMEOUT_S)
 
-        # Remove client state
-        if addr in acquisition_locks:
-            del acquisition_locks[addr]
-        if addr in acquisition_states:
-            del acquisition_states[addr]
-        if addr in acquisition_progress:
-            del acquisition_progress[addr]
-        if addr in acquisition_cancel_events:
-            del acquisition_cancel_events[addr]
-        if addr in acquisition_failure_messages:
-            del acquisition_failure_messages[addr]
-        if addr in acquisition_final_z:
-            del acquisition_final_z[addr]
-        if addr in acquisition_saturation_summary:
-            del acquisition_saturation_summary[addr]
-        if addr in time_lapse_warnings:
-            del time_lapse_warnings[addr]
-        if addr in finishing_notices:
-            del finishing_notices[addr]
+        if acquisition_thread and acquisition_thread.is_alive():
+            # The thread may still move the stage: its state stays, so ACQUIRE and the
+            # stage-moving handlers keep refusing until it has ended.
+            logger.error(
+                f"Acquisition for disconnected client {addr} is still running "
+                f"{DISCONNECT_JOIN_TIMEOUT_S} s after cancel; keeping its state so no other "
+                "acquisition is admitted until it ends"
+            )
+            threading.Thread(
+                target=_remove_client_acquisition_state_when_done,
+                args=(addr, acquisition_thread, acquisition_locks.get(addr)),
+                name=f"acquisition-state-cleanup-{addr}",
+                daemon=True,
+            ).start()
+        else:
+            _remove_client_acquisition_state(addr)
 
         # Remove this connection from tracking and check if all connections from
         # the active IP are gone before unconfiguring.  Java uses main + aux sockets,
