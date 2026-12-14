@@ -20,7 +20,10 @@ import numpy as np
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Callable
 
-from microscope_command_server.acquisition.flatfield import FlatfieldCorrector
+from microscope_command_server.acquisition.flatfield import (
+    FlatfieldCorrector,
+    refuse_unavailable_background_method,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +106,9 @@ def acquire_z_stack(
         Dict with results: n_planes, n_timepoints, z_positions,
         output_folder, files, projected_file, elapsed_seconds.
     """
+    refuse_unavailable_background_method(
+        background_correction_enabled, background_correction_method
+    )
     output_path = Path(output_folder).resolve()
     try:
         output_path.mkdir(parents=True, exist_ok=True)
@@ -555,6 +561,9 @@ def acquire_time_lapse(
     Returns:
         Dict with results: n_timepoints, output_folder, files, elapsed
     """
+    refuse_unavailable_background_method(
+        background_correction_enabled, background_correction_method
+    )
     output_path = Path(output_folder).resolve()
     try:
         output_path.mkdir(parents=True, exist_ok=True)

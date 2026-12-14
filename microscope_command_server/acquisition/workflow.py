@@ -30,7 +30,10 @@ from microscope_command_server.acquisition.frame_guard import (
 from microscope_command_server.acquisition.retract import retract_to_safe_z
 from microscope_control.hardware.pycromanager import PycromanagerHardware
 from microscope_control.autofocus.core import AutofocusUtils
-from microscope_command_server.acquisition.flatfield import FlatfieldCorrector
+from microscope_command_server.acquisition.flatfield import (
+    FlatfieldCorrector,
+    refuse_unavailable_background_method,
+)
 from microscope_command_server.acquisition.tiles import TileConfigUtils
 from microscope_command_server.calibration.camera_checks import confirm_exposure
 from microscope_command_server.modality import get_config as get_modality_config
@@ -3893,6 +3896,9 @@ def _prepare_acquisition(
     # Get processing settings from parameters
     background_correction_enabled = params.get("background_correction_enabled", False)
     background_correction_method = params.get("background_correction_method", "divide")
+    refuse_unavailable_background_method(
+        background_correction_enabled, background_correction_method
+    )
     background_disabled_angles = params.get("background_disabled_angles", [])
     white_balance_enabled = params.get("white_balance_enabled", True)
     save_raw_tiles = params.get("save_raw", False)

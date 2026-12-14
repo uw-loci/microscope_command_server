@@ -10,6 +10,24 @@ from typing import Any, Dict, List, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 
+def refuse_unavailable_background_method(enabled: bool, method: Optional[str]) -> None:
+    """Raise ValueError when background correction is on with a method that cannot be applied.
+
+    Args:
+        enabled: whether background correction was requested for the run.
+        method: the requested method name ("divide", "subtract", or None for the default).
+    """
+    if enabled and method == "subtract":
+        message = (
+            "Acquisition refused: background correction method 'subtract' is not available "
+            "(no subtraction formula is implemented, so tiles would be saved uncorrected). "
+            "Set background_correction.method to 'divide' in the microscope configuration, "
+            "or turn background correction off."
+        )
+        logger.error(message)
+        raise ValueError(message)
+
+
 class FlatfieldCorrector:
     """Applies the profiles chosen for a run, by channel.
 
