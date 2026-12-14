@@ -264,7 +264,7 @@ class TestTheHandlerReadsTheStateOnce:
 
     def test_every_roi_restore_is_followed_by_resuming_live(self):
         restores = [m.end() for m in re.finditer(r"_restore_roi\(core, saved_roi", self.SRC)]
-        assert len(restores) == 3
+        assert len(restores) == 1
         for end in restores:
             following = self.SRC[end : end + 400]
             assert "live_pause.resume()" in following

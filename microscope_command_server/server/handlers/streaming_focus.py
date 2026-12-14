@@ -5159,254 +5159,252 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
     # the camera. Every exit below restores the ROI and then calls live_pause.resume().
     # See _LiveStreamPause for the 2026-11-13 run that separate reads broke.
     live_pause = _LiveStreamPause(core, getattr(hardware, "studio", None))
-    live_pause.pause()
-
-    # Apply the central ROI crop before preflight. This reduces the
-    # per-frame pixel transfer for both the saturation-check frame
-    # AND every frame popped during the scan, which is the single
-    # biggest speedup available on cameras where the ZMQ transfer
-    # dominates per-pop cost.
-    #
-    # On JAI / GenAPI cameras the Width property is not writable
-    # while a sequence acquisition is running. Live was stopped
-    # above, so _apply_crop_roi's own stop+restart is only a guard
-    # against a sequence started since. Its second return value
-    # tells _restore_roi whether to put such a sequence back.
-    saved_roi, roi_seq_was_running = _apply_crop_roi(core, crop_factor)
-
-    # --- JAI FrameRateHz sanity check + force-to-max ---
-    # The JAI device adapter has a 'FrameRateHz' property hardware-
-    # coupled to the Exposure property. The two are normally kept in
-    # sync by JAICamera.set_exposure(), which sets BOTH properties.
-    # But if anything has set the JAI's Exposure directly (Device
-    # Property Browser, a stale preset, or any code path that bypasses
-    # the camera class) FrameRateHz can be left at a value that
-    # bottlenecks streaming production rate, regardless of how short
-    # the actual exposure is. Observed on PPM 2026-04-14: a 0.5 ms
-    # Exposure with FrameRateHz=1 produced ~1.2 fps during a streaming AF
-    # scan, giving 1-2 samples instead of 15+.
-    #
-    # Fix: read FrameRateHz, force it to FRAME_RATE_MAX (38 Hz) for
-    # the scan if it's below a usable threshold, and restore on exit.
-    # The warning tells the operator that their camera preset is
-    # misconfigured and Live Viewer streaming will also be running
-    # slow until they re-apply a SETCAM-driven preset.
+    # Set before the try so its finally can run from any point: nothing cropped, no
+    # sequence of the scan's own, no frame rate to put back.
+    saved_roi: Optional[Tuple[int, int, int, int]] = None
+    roi_seq_was_running = False
+    # Whether a sequence the scan did not start is running, which the attempts then
+    # reuse instead of starting their own. Not read again from the core (see
+    # _LiveStreamPause): Live is stopped first, so this is only a sequence
+    # _apply_crop_roi restarted.
+    sequence_was_running = False
     saved_frame_rate_hz: Optional[float] = None
+    # False while the pre-flight checks run: an exit from there restores the ROI and Live
+    # only, since the stage speed and a healthy frame rate have not been changed yet.
+    scan_reached = False
     try:
-        active_cam = core.get_camera_device()
-    except Exception:
-        active_cam = None
-    if active_cam == "JAICamera":
+        live_pause.pause()
+
+        # Apply the central ROI crop before preflight. This reduces the
+        # per-frame pixel transfer for both the saturation-check frame
+        # AND every frame popped during the scan, which is the single
+        # biggest speedup available on cameras where the ZMQ transfer
+        # dominates per-pop cost.
+        #
+        # On JAI / GenAPI cameras the Width property is not writable
+        # while a sequence acquisition is running. Live was stopped
+        # above, so _apply_crop_roi's own stop+restart is only a guard
+        # against a sequence started since. Its second return value
+        # tells _restore_roi whether to put such a sequence back.
+        saved_roi, roi_seq_was_running = _apply_crop_roi(core, crop_factor)
+        sequence_was_running = roi_seq_was_running
+
+        # --- JAI FrameRateHz sanity check + force-to-max ---
+        # The JAI device adapter has a 'FrameRateHz' property hardware-
+        # coupled to the Exposure property. The two are normally kept in
+        # sync by JAICamera.set_exposure(), which sets BOTH properties.
+        # But if anything has set the JAI's Exposure directly (Device
+        # Property Browser, a stale preset, or any code path that bypasses
+        # the camera class) FrameRateHz can be left at a value that
+        # bottlenecks streaming production rate, regardless of how short
+        # the actual exposure is. Observed on PPM 2026-04-14: a 0.5 ms
+        # Exposure with FrameRateHz=1 produced ~1.2 fps during a streaming AF
+        # scan, giving 1-2 samples instead of 15+.
+        #
+        # Fix: read FrameRateHz, force it to FRAME_RATE_MAX (38 Hz) for
+        # the scan if it's below a usable threshold, and restore on exit.
+        # The warning tells the operator that their camera preset is
+        # misconfigured and Live Viewer streaming will also be running
+        # slow until they re-apply a SETCAM-driven preset.
         try:
-            saved_frame_rate_hz = float(core.get_property("JAICamera", "FrameRateHz"))
-        except Exception as e:
-            logger.warning("STREAM_AF:could not read JAICamera FrameRateHz: %s", e)
-            saved_frame_rate_hz = None
-        if saved_frame_rate_hz is not None and saved_frame_rate_hz < 30.0:
-            logger.warning(
-                "STREAM_AF:JAICamera FrameRateHz=%.2f Hz is too low for "
-                "streaming focus; temporarily forcing to 38 Hz. The Live "
-                "Viewer was also producing frames at this rate -- re-apply "
-                "your camera preset to fix it permanently.",
-                saved_frame_rate_hz,
-            )
+            active_cam = core.get_camera_device()
+        except Exception:
+            active_cam = None
+        if active_cam == "JAICamera":
             try:
-                core.set_property("JAICamera", "FrameRateHz", 38.0)
-                logger.info(
-                    "STREAM_AF:bumped JAICamera FrameRateHz from %.2f to 38.0",
+                saved_frame_rate_hz = float(core.get_property("JAICamera", "FrameRateHz"))
+            except Exception as e:
+                logger.warning("STREAM_AF:could not read JAICamera FrameRateHz: %s", e)
+                saved_frame_rate_hz = None
+            if saved_frame_rate_hz is not None and saved_frame_rate_hz < 30.0:
+                logger.warning(
+                    "STREAM_AF:JAICamera FrameRateHz=%.2f Hz is too low for "
+                    "streaming focus; temporarily forcing to 38 Hz. The Live "
+                    "Viewer was also producing frames at this rate -- re-apply "
+                    "your camera preset to fix it permanently.",
                     saved_frame_rate_hz,
                 )
-            except Exception as e:
-                logger.warning(
-                    "STREAM_AF:could not set JAICamera FrameRateHz=38 mid-stream "
-                    "(%s); scan may still be starved",
-                    e,
+                try:
+                    core.set_property("JAICamera", "FrameRateHz", 38.0)
+                    logger.info(
+                        "STREAM_AF:bumped JAICamera FrameRateHz from %.2f to 38.0",
+                        saved_frame_rate_hz,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "STREAM_AF:could not set JAICamera FrameRateHz=38 mid-stream "
+                        "(%s); scan may still be starved",
+                        e,
+                    )
+            elif saved_frame_rate_hz is not None:
+                logger.info(
+                    "STREAM_AF:JAICamera FrameRateHz=%.2f Hz (above threshold, leaving alone)",
+                    saved_frame_rate_hz,
                 )
-        elif saved_frame_rate_hz is not None:
-            logger.info(
-                "STREAM_AF:JAICamera FrameRateHz=%.2f Hz (above threshold, leaving alone)",
-                saved_frame_rate_hz,
-            )
 
-    # --- Pre-flight: exposure * velocity blur budget ---
-    try:
-        exposure_ms = float(core.get_exposure())
-    except Exception as e:
-        logger.warning("STREAM_AF:get_exposure failed: %s", e)
-        exposure_ms = 0.0
+        # --- Pre-flight: exposure * velocity blur budget ---
+        try:
+            exposure_ms = float(core.get_exposure())
+        except Exception as e:
+            logger.warning("STREAM_AF:get_exposure failed: %s", e)
+            exposure_ms = 0.0
 
-    # Per-rig slow velocity estimate. Sourced from
-    # stage.streaming_af.slow_speed_um_per_s in the YAML when the
-    # wizard has probed this rig; otherwise falls back to
-    # MIN_VELOCITY_UM_S (Prior MaxSpeed=1 measurement).
-    min_velocity_um_s = eff_slow_um_s
-    expected_blur_um = min_velocity_um_s * (exposure_ms / 1000.0) if exposure_ms else 0.0
-    logger.info(
-        "STREAM_AF:exposure=%.2fms  est min velocity=%.2f um/s  "
-        "expected blur=%.3f um  budget=%.3f um",
-        exposure_ms,
-        min_velocity_um_s,
-        expected_blur_um,
-        BLUR_BUDGET_UM,
-    )
-    if expected_blur_um > BLUR_BUDGET_UM:
-        reason = (
-            f"exposure {exposure_ms:.1f} ms x min velocity {min_velocity_um_s:.1f} "
-            f"um/s = {expected_blur_um:.2f} um motion blur, exceeds "
-            f"{BLUR_BUDGET_UM:.2f} um budget. Reduce exposure to "
-            f"<={BLUR_BUDGET_UM / min_velocity_um_s * 1000:.1f} ms "
-            f"or use a faster stage"
+        # Per-rig slow velocity estimate. Sourced from
+        # stage.streaming_af.slow_speed_um_per_s in the YAML when the
+        # wizard has probed this rig; otherwise falls back to
+        # MIN_VELOCITY_UM_S (Prior MaxSpeed=1 measurement).
+        min_velocity_um_s = eff_slow_um_s
+        expected_blur_um = min_velocity_um_s * (exposure_ms / 1000.0) if exposure_ms else 0.0
+        logger.info(
+            "STREAM_AF:exposure=%.2fms  est min velocity=%.2f um/s  "
+            "expected blur=%.3f um  budget=%.3f um",
+            exposure_ms,
+            min_velocity_um_s,
+            expected_blur_um,
+            BLUR_BUDGET_UM,
         )
-        logger.warning("STREAM_AF:UNAVAILABLE -- %s", reason)
-        conn.sendall(f"UNAVAILABLE:{reason}".encode())
-        # The crop ROI was applied above; UNAVAILABLE returns are
-        # outside the main try/finally that calls _restore_roi, so
-        # restore here or the Live Viewer keeps showing the cropped
-        # area on subsequent frame polls.
-        _restore_roi(core, saved_roi, roi_seq_was_running)
-        live_pause.resume()
-        return
-
-    # --- Pre-flight: saturation check ---
-    # If a sequence is running, pop one frame from its buffer instead
-    # of calling snap_image() (which fails while one runs). Not read
-    # again from the core: Live was stopped at entry, so the only
-    # sequence the scan knows of is one _apply_crop_roi restarted.
-    preflight_sequence_running = roi_seq_was_running
-
-    preflight_img = None
-    if preflight_sequence_running:
-        # Wait briefly for a fresh frame from the existing stream.
-        # 100 ms is plenty at any realistic camera frame rate.
-        deadline = time.perf_counter() + 0.1
-        while time.perf_counter() < deadline:
-            try:
-                if int(core.get_remaining_image_count()) > 0:
-                    preflight_img = _pop_image_as_numpy(core)
-                    if preflight_img is not None:
-                        break
-            except Exception:
-                break
-            time.sleep(0.003)
-        if preflight_img is not None:
-            logger.info("STREAM_AF:pre-flight frame via stream pop (no snap)")
-        else:
-            logger.info("STREAM_AF:stream pop failed, falling back to snap_image")
-    if preflight_img is None:
-        preflight_img = _snap_image_as_numpy(core)
-        logger.info("STREAM_AF:pre-flight frame via snap_image")
-
-    sat_frac = _saturation_fraction(preflight_img)
-    logger.info(
-        "STREAM_AF:pre-flight saturation fraction = %.3f (threshold %.2f)", sat_frac, sat_threshold
-    )
-    if sat_frac > sat_threshold:
-        reason = (
-            f"{sat_frac * 100:.1f}% of pixels saturated (threshold for "
-            f"'{client_modality or 'unknown'}' modality is "
-            f"{sat_threshold * 100:.1f}%); focus metric will not "
-            f"discriminate. Reduce exposure/gain before using streaming autofocus"
-        )
-        logger.warning("STREAM_AF:UNAVAILABLE -- %s", reason)
-        conn.sendall(f"UNAVAILABLE:{reason}".encode())
-        # Same caveat as the blur-budget early return above: this
-        # bypasses the main try/finally block, so restore the camera
-        # ROI explicitly or the Live Viewer keeps showing the cropped
-        # area indefinitely.
-        _restore_roi(core, saved_roi, roi_seq_was_running)
-        live_pause.resume()
-        return
-
-    # --- Execute scan with edge-retry loop ---
-    # Up to max_attempts attempts (default MAX_EDGE_RETRIES + 1, or
-    # whatever the caller passed via --max-attempts). Each attempt
-    # runs one scan centered on a candidate Z with the current range.
-    # On edge_low we shift the next attempt's center down by one full
-    # range (covering new ground further in the -Z direction); on
-    # edge_high we shift up. The shift never crosses outside the
-    # stage Z limits from config.
-    z_low, z_high = _get_z_limits(settings)
-    logger.info(
-        "STREAM_AF:stage Z limits from config: low=%s high=%s",
-        f"{z_low:.3f}" if z_low is not None else "None",
-        f"{z_high:.3f}" if z_high is not None else "None",
-    )
-    if insert_z_limit is not None:
-        # Imported here, not at module level: the acquisition package pulls in the
-        # project and tile stack on import, which this handler otherwise never needs.
-        from microscope_command_server.acquisition.retract import resolve_retract_sign
-
-        z_low, z_high, narrowed_side = _narrow_z_limits_to_insert(
-            z_low, z_high, insert_z_limit, resolve_retract_sign(settings), initial_z
-        )
-        if narrowed_side is None:
-            logger.warning(
-                "STREAM_AF:insert Z limit %.3f equals the current Z and retract_sign is not "
-                "declared; cannot tell which side is the sample, so it is not applied",
-                insert_z_limit,
+        if expected_blur_um > BLUR_BUDGET_UM:
+            reason = (
+                f"exposure {exposure_ms:.1f} ms x min velocity {min_velocity_um_s:.1f} "
+                f"um/s = {expected_blur_um:.2f} um motion blur, exceeds "
+                f"{BLUR_BUDGET_UM:.2f} um budget. Reduce exposure to "
+                f"<={BLUR_BUDGET_UM / min_velocity_um_s * 1000:.1f} ms "
+                f"or use a faster stage"
             )
-        else:
-            logger.info(
-                "STREAM_AF:insert Z limit %.3f (from the client) narrows the %s limit: scans "
-                "now stay within low=%s high=%s",
-                insert_z_limit,
-                narrowed_side,
-                f"{z_low:.3f}" if z_low is not None else "None",
-                f"{z_high:.3f}" if z_high is not None else "None",
+            logger.warning("STREAM_AF:UNAVAILABLE -- %s", reason)
+            conn.sendall(f"UNAVAILABLE:{reason}".encode())
+            return
+
+        # --- Pre-flight: saturation check ---
+        # If a sequence is running, pop one frame from its buffer instead
+        # of calling snap_image() (which fails while one runs). Not read
+        # again from the core: Live was stopped at entry, so the only
+        # sequence the scan knows of is one _apply_crop_roi restarted.
+        preflight_sequence_running = roi_seq_was_running
+
+        preflight_img = None
+        if preflight_sequence_running:
+            # Wait briefly for a fresh frame from the existing stream.
+            # 100 ms is plenty at any realistic camera frame rate.
+            deadline = time.perf_counter() + 0.1
+            while time.perf_counter() < deadline:
+                try:
+                    if int(core.get_remaining_image_count()) > 0:
+                        preflight_img = _pop_image_as_numpy(core)
+                        if preflight_img is not None:
+                            break
+                except Exception:
+                    break
+                time.sleep(0.003)
+            if preflight_img is not None:
+                logger.info("STREAM_AF:pre-flight frame via stream pop (no snap)")
+            else:
+                logger.info("STREAM_AF:stream pop failed, falling back to snap_image")
+        if preflight_img is None:
+            preflight_img = _snap_image_as_numpy(core)
+            logger.info("STREAM_AF:pre-flight frame via snap_image")
+
+        sat_frac = _saturation_fraction(preflight_img)
+        logger.info(
+            "STREAM_AF:pre-flight saturation fraction = %.3f (threshold %.2f)",
+            sat_frac,
+            sat_threshold,
+        )
+        if sat_frac > sat_threshold:
+            reason = (
+                f"{sat_frac * 100:.1f}% of pixels saturated (threshold for "
+                f"'{client_modality or 'unknown'}' modality is "
+                f"{sat_threshold * 100:.1f}%); focus metric will not "
+                f"discriminate. Reduce exposure/gain before using streaming autofocus"
             )
+            logger.warning("STREAM_AF:UNAVAILABLE -- %s", reason)
+            conn.sendall(f"UNAVAILABLE:{reason}".encode())
+            return
 
-    # Whether a sequence the scan did not start is running, which the
-    # attempts then reuse instead of starting their own. Not read again
-    # from the core (see _LiveStreamPause): Live was stopped at entry,
-    # so this is only a sequence _apply_crop_roi restarted.
-    sequence_was_running = roi_seq_was_running
+        # --- Execute scan with edge-retry loop ---
+        # Up to max_attempts attempts (default MAX_EDGE_RETRIES + 1, or
+        # whatever the caller passed via --max-attempts). Each attempt
+        # runs one scan centered on a candidate Z with the current range.
+        # On edge_low we shift the next attempt's center down by one full
+        # range (covering new ground further in the -Z direction); on
+        # edge_high we shift up. The shift never crosses outside the
+        # stage Z limits from config.
+        z_low, z_high = _get_z_limits(settings)
+        logger.info(
+            "STREAM_AF:stage Z limits from config: low=%s high=%s",
+            f"{z_low:.3f}" if z_low is not None else "None",
+            f"{z_high:.3f}" if z_high is not None else "None",
+        )
+        if insert_z_limit is not None:
+            # Imported here, not at module level: the acquisition package pulls in the
+            # project and tile stack on import, which this handler otherwise never needs.
+            from microscope_command_server.acquisition.retract import resolve_retract_sign
 
-    attempts_log: List[str] = []
-    final_result: Optional[_ScanAttemptResult] = None
-    current_center = initial_z
+            z_low, z_high, narrowed_side = _narrow_z_limits_to_insert(
+                z_low, z_high, insert_z_limit, resolve_retract_sign(settings), initial_z
+            )
+            if narrowed_side is None:
+                logger.warning(
+                    "STREAM_AF:insert Z limit %.3f equals the current Z and retract_sign is not "
+                    "declared; cannot tell which side is the sample, so it is not applied",
+                    insert_z_limit,
+                )
+            else:
+                logger.info(
+                    "STREAM_AF:insert Z limit %.3f (from the client) narrows the %s limit: scans "
+                    "now stay within low=%s high=%s",
+                    insert_z_limit,
+                    narrowed_side,
+                    f"{z_low:.3f}" if z_low is not None else "None",
+                    f"{z_high:.3f}" if z_high is not None else "None",
+                )
 
-    # Track every (z, metric) sample produced across all attempts so
-    # that on edge oscillation we can fit the union and on Brent
-    # bracket failure we can pick from the global argmax instead of
-    # losing the streaming data.
-    all_attempt_samples_zm: List[Tuple[float, float]] = []
-    prev_attempt_status: Optional[str] = None
-    # 2026-05-12: track the best (peak_metric, peak_z) seen across all
-    # attempts so far -- includes mu values from edge_low/edge_high
-    # results when the mu-at-sampled-boundary check fires with a clean
-    # gaussian fit. If the retry loop terminates without committing a
-    # success, we fall back to this peak instead of refusing.
-    fallback_peak_z: Optional[float] = None
-    fallback_peak_metric: float = -float("inf")
-    # 2026-05-13: track whether any prior attempt found slope evidence
-    # (edge_low / edge_high). This gates the metric_flat -> union-fit
-    # path so genuinely flat data (sparse fluorescence, dim BF, sample
-    # depth-of-field exceeding the scan range) does not commit a noise-
-    # driven gaussian peak when union-fit is called with one flat
-    # attempt's worth of samples.
-    any_slope_attempt_seen = False
-    # 2026-05-15: track the previous metric_flat attempt's primary
-    # amplitude_ratio so we can short-circuit widening when 2x range
-    # produces ~the same amplitude. Sparse samples (e.g. PollenIF on
-    # bare agar) cannot grow a peak by widening; widening from 50 ->
-    # 100 -> 200 um at ~6 um/s burns ~60 s of pure motion for a refusal
-    # the operator would get anyway. The gate compares attempt N's
-    # primary amplitude_ratio against attempt N-1's: if widening did
-    # not produce at least METRIC_FLAT_AMPLITUDE_GROWTH_FACTOR x
-    # growth AND the gaussian R^2 is still below
-    # METRIC_FLAT_NO_IMPROVEMENT_R2, abort -- the peak is not hiding
-    # outside the window, the sample lacks contrast.
-    prev_flat_amplitude_ratio: Optional[float] = None
-    prev_flat_secondary_amplitude: Optional[float] = None
-    # 2026-06-28: center of the most recent scan window that had to be
-    # clamped to a stage z limit. An edge result shifts the walk a full
-    # range past the limit each attempt; without this the clamp would
-    # re-run the identical boundary window every attempt. Detecting the
-    # re-pin lets us stop walking and escalate to the union-fit / Brent
-    # fallback (both clamp to [z_low, z_high]) instead of refusing.
-    last_clamped_center: Optional[float] = None
+        attempts_log: List[str] = []
+        final_result: Optional[_ScanAttemptResult] = None
+        current_center = initial_z
 
-    try:
+        # Track every (z, metric) sample produced across all attempts so
+        # that on edge oscillation we can fit the union and on Brent
+        # bracket failure we can pick from the global argmax instead of
+        # losing the streaming data.
+        all_attempt_samples_zm: List[Tuple[float, float]] = []
+        prev_attempt_status: Optional[str] = None
+        # 2026-05-12: track the best (peak_metric, peak_z) seen across all
+        # attempts so far -- includes mu values from edge_low/edge_high
+        # results when the mu-at-sampled-boundary check fires with a clean
+        # gaussian fit. If the retry loop terminates without committing a
+        # success, we fall back to this peak instead of refusing.
+        fallback_peak_z: Optional[float] = None
+        fallback_peak_metric: float = -float("inf")
+        # 2026-05-13: track whether any prior attempt found slope evidence
+        # (edge_low / edge_high). This gates the metric_flat -> union-fit
+        # path so genuinely flat data (sparse fluorescence, dim BF, sample
+        # depth-of-field exceeding the scan range) does not commit a noise-
+        # driven gaussian peak when union-fit is called with one flat
+        # attempt's worth of samples.
+        any_slope_attempt_seen = False
+        # 2026-05-15: track the previous metric_flat attempt's primary
+        # amplitude_ratio so we can short-circuit widening when 2x range
+        # produces ~the same amplitude. Sparse samples (e.g. PollenIF on
+        # bare agar) cannot grow a peak by widening; widening from 50 ->
+        # 100 -> 200 um at ~6 um/s burns ~60 s of pure motion for a refusal
+        # the operator would get anyway. The gate compares attempt N's
+        # primary amplitude_ratio against attempt N-1's: if widening did
+        # not produce at least METRIC_FLAT_AMPLITUDE_GROWTH_FACTOR x
+        # growth AND the gaussian R^2 is still below
+        # METRIC_FLAT_NO_IMPROVEMENT_R2, abort -- the peak is not hiding
+        # outside the window, the sample lacks contrast.
+        prev_flat_amplitude_ratio: Optional[float] = None
+        prev_flat_secondary_amplitude: Optional[float] = None
+        # 2026-06-28: center of the most recent scan window that had to be
+        # clamped to a stage z limit. An edge result shifts the walk a full
+        # range past the limit each attempt; without this the clamp would
+        # re-run the identical boundary window every attempt. Detecting the
+        # re-pin lets us stop walking and escalate to the union-fit / Brent
+        # fallback (both clamp to [z_low, z_high]) instead of refusing.
+        last_clamped_center: Optional[float] = None
+
+        scan_reached = True
         if profile_mode:
             # No retry loop and no commitment: the caller wants the profile, and deciding
             # anything from it is their job. The stage returns to z_start afterwards so a
@@ -6484,7 +6482,7 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
         # Skip the restore entirely when the stage has no writable
         # speed property (speed_prop is None) -- there's nothing to
         # restore and _try_set with prop=None would fail noisily.
-        if speed_prop is not None:
+        if speed_prop is not None and scan_reached:
             if original_speed is not None:
                 _try_set(core, focus_device, speed_prop, str(original_speed))
             else:
@@ -6511,7 +6509,7 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
         # 38 Hz fixes both. If the saved value was already healthy
         # (>= 30 Hz), we restore it so we don't silently change
         # whatever the operator had configured.
-        if saved_frame_rate_hz is not None:
+        if saved_frame_rate_hz is not None and scan_reached:
             if saved_frame_rate_hz >= 30.0:
                 try:
                     core.set_property(
