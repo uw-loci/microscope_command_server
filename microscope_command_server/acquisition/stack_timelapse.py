@@ -14,6 +14,7 @@ Future expansion notes:
 - Stitching: each Z plane or time point would need separate stitching
 """
 
+import math
 import time
 import logging
 import numpy as np
@@ -845,42 +846,47 @@ def _apply_bg_correction(image, bg_image, scaling, method: str, angle: float):
         return image
 
 
-def _resolve_pixel_size_um(config_manager, modality: str, objective, detector) -> float:
-    """Resolve pixel size for OME-TIFF metadata via ConfigManager.get_pixel_size.
+def _resolve_pixel_size_um(config_manager, modality: str, objective, detector) -> Optional[float]:
+    """Look up the pixel size for OME-TIFF metadata via ConfigManager.get_pixel_size.
 
-    Reads from `acq_profiles.defaults[*].settings.pixel_size_xy_um[detector]`.
-    Falls back to 1.0 um with a warning so the writer always has a numeric
-    value (OME-XML requires one).
+    Reads `acq_profiles.defaults[*].settings.pixel_size_xy_um[detector]`.
+
+    Returns:
+        The pixel size in micrometers, or None when it cannot be resolved. None is logged
+        at WARNING with the config entry to add; the caller writes the file without a
+        physical pixel size.
     """
+    reason = None
     if config_manager is None:
-        logger.warning("No config_manager available; using placeholder pixel_size_um=1.0")
-        return 1.0
-
-    if not objective or not detector:
-        logger.warning(
-            "Missing objective (%r) or detector (%r); using placeholder pixel_size_um=1.0",
-            objective,
-            detector,
-        )
-        return 1.0
-
-    fn = getattr(config_manager, "get_pixel_size", None)
-    if callable(fn):
-        try:
-            value = fn(objective, detector)
-            if value is not None:
-                return float(value)
-        except Exception as e:
-            logger.debug(f"get_pixel_size({objective!r}, {detector!r}) failed: {e}")
+        reason = "no microscope configuration is loaded"
+    elif not objective or not detector:
+        reason = f"objective ({objective!r}) or detector ({detector!r}) was not given"
+    else:
+        fn = getattr(config_manager, "get_pixel_size", None)
+        if not callable(fn):
+            reason = "the configuration has no pixel size lookup"
+        else:
+            try:
+                value = fn(objective, detector)
+                if value is None:
+                    reason = "the configuration has no entry for this pair"
+                else:
+                    value = float(value)
+                    if math.isfinite(value) and value > 0:
+                        return value
+                    reason = f"the configured value {value!r} is not a positive number"
+            except Exception as e:
+                reason = f"get_pixel_size failed: {e}"
 
     logger.warning(
-        "Could not resolve pixel_size_um for objective=%s detector=%s; "
-        "using placeholder 1.0. Add the pair to "
+        "Pixel size unknown for objective=%s detector=%s (%s). The image is written WITHOUT "
+        "a physical pixel size, so QuPath will show it uncalibrated. Add the pair to "
         "acq_profiles.defaults[*].settings.pixel_size_xy_um in the active config.",
         objective,
         detector,
+        reason,
     )
-    return 1.0
+    return None
 
 
 def _apply_wb_for_snap(hardware, jai_calibration, angle, modality, logger):

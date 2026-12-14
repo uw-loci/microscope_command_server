@@ -81,7 +81,7 @@ class TileConfigUtils:
         target_foldername: Optional[str] = None,
         positions: Optional[list] = None,
         filename: str = "TileConfiguration.txt",
-        pixel_size_um: float = 1.0,
+        pixel_size_um: Optional[float] = None,
         id1: int = 0,
         suffix_length: int = 3,
         tileconfig_path: Optional[str] = None,
@@ -95,7 +95,8 @@ class TileConfigUtils:
             target_foldername: Folder to create file in
             positions: List of (x, y) positions in micrometers
             filename: Name of output file (default: TileConfiguration.txt)
-            pixel_size_um: XY pixel size in micrometers for scaling coordinates
+            pixel_size_um: XY pixel size in micrometers for scaling coordinates. Required:
+                ValueError when it is missing or not a positive number.
             id1: Starting index for tile numbering
             suffix_length: Number of digits for tile index
             tileconfig_path: Direct path to output file (overrides target_foldername/filename)
@@ -103,6 +104,12 @@ class TileConfigUtils:
             pixel_size_z_um: Optional Z pixel size for scaling Z coordinates. When None, Z values
                 are written in micrometers (unscaled).
         """
+        if pixel_size_um is None or not pixel_size_um > 0:
+            raise ValueError(
+                f"write_tileconfig needs pixel_size_um as a positive number (got {pixel_size_um!r}): "
+                "stage positions in micrometers cannot be converted to pixels without it."
+            )
+
         # If direct path provided, use it; otherwise construct from folder + filename
         if tileconfig_path is None and target_foldername is not None:
             target_folder_path = pathlib.Path(target_foldername)
