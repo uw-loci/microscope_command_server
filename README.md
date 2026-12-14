@@ -323,7 +323,10 @@ background directory:
 
 Any channel whose file is present is flat-field corrected via
 `BackgroundCorrectionUtils.apply_flat_field_correction` using the configured
-method (`divide` by default). Channels whose file is missing are skipped
+method (`divide` by default). Setting the method to `subtract` is refused: no
+subtraction formula is implemented, so the acquisition stops with an error that names
+`background_correction.method` before the stage or camera is used. Use `divide`, or turn
+background correction off. Channels whose file is missing are skipped
 silently -- they are acquired without correction. The loader also accepts
 the flat alternates `{background_dir}/{channel_id}.tif` and
 `{channel_id}.tiff` for convenience.
