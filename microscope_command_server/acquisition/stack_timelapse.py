@@ -89,7 +89,7 @@ def acquire_z_stack(
             images. Layout matches the bounded-acquisition workflow's loader
             (BackgroundCorrectionUtils.load_background_images) -- typically
             {folder}/{angle}.tif or {folder}/{angle}/background.tif.
-        background_correction_method: "divide" (flat-field) or "subtract".
+        background_correction_method: "divide" (flat-field), the only method.
         flatfield_folder: Flat-field profile folder, the alternative to background images.
         n_timepoints: Number of timepoints (default 1 = pure Z-stack).
             Combined with z_step, supports Z+T output (SizeT, SizeZ both > 1).
@@ -820,7 +820,7 @@ def _load_background_images_for_angles(
 
 
 def _apply_bg_correction(image, bg_image, scaling, method: str, angle: float):
-    """Apply flat-field (or subtractive) correction for a single snap.
+    """Apply flat-field correction for a single snap.
 
     Returns the corrected image. Falls back to the original image on any
     exception so a per-angle failure doesn't lose the rest of the

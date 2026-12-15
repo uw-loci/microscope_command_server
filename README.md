@@ -323,13 +323,26 @@ background directory:
 
 Any channel whose file is present is flat-field corrected via
 `BackgroundCorrectionUtils.apply_flat_field_correction` using the configured
-method (`divide` by default). Setting the method to `subtract` is refused: no
-subtraction formula is implemented, so the acquisition stops with an error that names
-`background_correction.method` before the stage or camera is used. Use `divide`, or turn
-background correction off. Channels whose file is missing are skipped
+method. `divide` is the default and the only method: `raw * mean(background) / background`,
+the flat half of the usual `(raw - dark) / (flat - dark)` correction (Model 2014 for
+fluorescence; Marty 2007 for brightfield, where the image is divided by the blank field, not
+reduced by it). The dark half is the offset of a flat-field profile (`FLATFIT`, below), which
+applies `(raw - offset) / flatfield + offset`. The `subtract` method was removed in December
+2026: it never subtracted anything. A config that still names it, or any other name
+`microscope_imageprocessing` does not accept, stops the acquisition with an error that names
+`background_correction.method` before the stage or camera is used. `none` is passed through
+(LC-PolScope sends it; its background goes into the reconstruction). This server and
+`microscope_imageprocessing` must be updated together: the server reads the list of valid
+methods from that package. Channels whose file is missing are skipped
 silently -- they are acquired without correction. The loader also accepts
 the flat alternates `{background_dir}/{channel_id}.tif` and
 `{channel_id}.tiff` for convenience.
+
+References for the correction: Model MA (2014). Intensity calibration and flat-field correction
+for fluorescence microscopes. *Current Protocols in Cytometry* 68.
+doi:10.1002/0471142956.cy1014s68. Marty GD (2007). Blank-field correction for achieving a uniform
+white background in brightfield digital photomicrographs. *BioTechniques* 42(6):716-720.
+doi:10.2144/000112488.
 
 This is the channel-axis analog of the PPM per-angle background path: the
 key is the channel id rather than the rotation angle, but the correction

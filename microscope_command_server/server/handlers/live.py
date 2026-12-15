@@ -149,7 +149,7 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
     """Return the current live frame with flat-field correction applied (Live Viewer Snap).
 
     Payload (variable length, terminated by END_MARKER, like SNAP):
-    ``--bg-folder <folder> [--bg-method divide|subtract] [--modality <name>]``.
+    ``--bg-folder <folder> [--bg-method divide] [--modality <name>]``.
     The folder is the leaf QPSC resolved under the active background profile for the
     current detector, modality, magnification and white balance mode: the same folder an
     ACQUIRE would be sent. The server never derives a background folder itself, so

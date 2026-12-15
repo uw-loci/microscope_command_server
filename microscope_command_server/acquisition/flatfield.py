@@ -10,22 +10,51 @@ from typing import Any, Dict, List, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 
+def _accepted_background_methods() -> tuple:
+    """The method names microscope_imageprocessing applies to a background image."""
+    from microscope_imageprocessing.correction import background
+
+    methods = getattr(background, "BACKGROUND_CORRECTION_METHODS", None)
+    if methods is None:
+        logger.warning(
+            "This microscope_imageprocessing does not list its background correction methods "
+            "(it is older than this server); assuming 'divide' only. Update the two together."
+        )
+        return ("divide",)
+    return tuple(methods)
+
+
 def refuse_unavailable_background_method(enabled: bool, method: Optional[str]) -> None:
     """Raise ValueError when background correction is on with a method that cannot be applied.
 
     Args:
         enabled: whether background correction was requested for the run.
-        method: the requested method name ("divide", "subtract", or None for the default).
+        method: the requested method name. None (the default, 'divide') and 'none' (no
+            division; what LC-PolScope sends, whose background goes into the reconstruction)
+            pass, as does any name microscope_imageprocessing accepts.
     """
-    if enabled and method == "subtract":
+    if not enabled or method is None or method == "none":
+        return
+    accepted = _accepted_background_methods()
+    if method in accepted:
+        return
+    valid = ", ".join(repr(m) for m in accepted)
+    if method == "subtract":
         message = (
-            "Acquisition refused: background correction method 'subtract' is not available "
-            "(no subtraction formula is implemented, so tiles would be saved uncorrected). "
-            "Set background_correction.method to 'divide' in the microscope configuration, "
-            "or turn background correction off."
+            "Acquisition refused: background correction method 'subtract' was removed (it never "
+            "subtracted anything, so tiles were saved uncorrected). Set "
+            f"background_correction.method to {valid} in the imageprocessing configuration to "
+            "divide by the background image. The camera's dark level is handled separately, by "
+            "the offset of a flat-field profile."
         )
-        logger.error(message)
-        raise ValueError(message)
+    else:
+        message = (
+            f"Acquisition refused: unknown background correction method {method!r}. Set "
+            f"background_correction.method to {valid} in the imageprocessing configuration, or "
+            "turn background correction off."
+        )
+    logger.error(message)
+    raise ValueError(message)
 
 
 class FlatfieldCorrector:
