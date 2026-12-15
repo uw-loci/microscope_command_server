@@ -330,8 +330,7 @@ reduced by it). The dark half is the offset of a flat-field profile (`FLATFIT`, 
 applies `(raw - offset) / flatfield + offset`. The `subtract` method was removed in December
 2026: it never subtracted anything. A config that still names it, or any other name
 `microscope_imageprocessing` does not accept, stops the acquisition with an error that names
-`background_correction.method` before the stage or camera is used. `none` is passed through
-(LC-PolScope sends it; its background goes into the reconstruction). This server and
+`background_correction.method` before the stage or camera is used. This server and
 `microscope_imageprocessing` must be updated together: the server reads the list of valid
 methods from that package. Channels whose file is missing are skipped
 silently -- they are acquired without correction. The loader also accepts
