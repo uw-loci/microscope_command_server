@@ -247,6 +247,14 @@ below saturation instead of failing. An angle whose background still cannot be
 acquired is not saved; BGACQUIRE fails with `Background not collected for <n> of
 <m> angle(s): <angle> deg: <reason>`.
 
+When a per-angle or simple PPM background collection on a JAI camera ends, the camera is
+left on a defined setting, not a neutral one, so Live does not start yellow. With per-angle
+white balance it is set to the calibration of the last angle in the run. With simple white
+balance it keeps that angle's settings. With camera AWB it keeps the AWB analog gains. If the
+per-angle calibration cannot be applied, the camera is reset to unified exposure and gain with
+analog gains at 1.0. This also happens when some angles fail, before the error is reported.
+With white balance off, the camera is not changed.
+
 When `--channels` is present for acquisition, the server takes the channel
 acquisition branch in `acquisition/workflow.py`. `--channels` is mutually
 exclusive with `--angles`. If both are supplied (for example, a stale angle
