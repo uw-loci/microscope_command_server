@@ -1216,9 +1216,12 @@ def handle_wbppm(conn, client, hardware, settings, **kwargs):
                 cam.set_rb_analog_gains(analog_red=1.0, analog_blue=1.0)
                 cam.set_unified_gain(1.0)
                 cam.disable_individual_exposure()
-                logger.debug("Reset camera state after WBPPM " "(no uncrossed result to apply)")
-        except Exception:
-            pass
+                logger.warning(
+                    "WBPPM: no uncrossed result to apply; camera set to unified exposure and "
+                    "gain. Pick an angle in Live to restore a balanced image."
+                )
+        except Exception as e:
+            logger.warning("WBPPM: could not leave the camera on a defined setting: %s", e)
 
 
 # ---------------------------------------------------------------------------

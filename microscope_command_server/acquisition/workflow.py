@@ -10917,6 +10917,57 @@ def _collect_channel_backgrounds(
     }
 
 
+def _leave_camera_after_background(
+    hardware, wb_mode, calibration, last_angle, is_jai_camera, logger
+):
+    """Leave the camera on a defined setting after a background collection.
+
+    Per-angle: the calibration of the angle the stage ends on, so Live shows a balanced image.
+    Simple: the last angle's settings, already applied by the loop. Camera AWB: unified mode,
+    keeping the AWB analog gains. When the per-angle calibration cannot be applied, the old
+    neutral state (unified exposure and gain, analog gains 1.0).
+
+    Args:
+        hardware: the microscope hardware
+        wb_mode: "per_angle", "simple", "camera_awb" or "off"
+        calibration: the per-angle calibration loaded for the run, or None
+        last_angle: the rotation angle the stage was left at
+        is_jai_camera: whether the camera has per-channel exposure
+        logger: where to log
+    """
+    if not is_jai_camera or wb_mode == "off":
+        return
+    if wb_mode == "simple":
+        logger.info(
+            "Simple WB: camera left on the last angle's settings after background collection"
+        )
+        return
+    if wb_mode == "per_angle" and calibration:
+        try:
+            applied, _ = apply_jai_calibration_for_angle(
+                hardware, calibration, last_angle, per_angle=True, logger=logger
+            )
+        except Exception as e:
+            logger.warning(f"Could not re-apply the {last_angle} deg calibration: {e}")
+            applied = False
+        if applied:
+            logger.info(
+                f"Camera left on the {last_angle} deg white balance calibration after background collection"
+            )
+            return
+    try:
+        hardware.camera.disable_individual_exposure()
+        hardware.camera.disable_individual_gain()
+        if wb_mode == "camera_awb":
+            logger.info("Camera AWB: preserving analog gain corrections through cleanup")
+        else:
+            hardware.camera.set_rb_analog_gains(analog_red=1.0, analog_blue=1.0)
+        hardware.camera.set_unified_gain(1.0)
+        logger.info("Camera set to unified exposure and gain after background collection")
+    except Exception as e:
+        logger.warning(f"Could not reset the camera after background collection: {e}")
+
+
 def simple_background_collection(
     yaml_file_path: str,
     output_folder_path: str,
@@ -11360,6 +11411,9 @@ def simple_background_collection(
         biref_pair_references = {}  # Maps positive angle -> reference image
 
         # Acquire background for each angle (single iteration on non-rotation modalities).
+        # The loop clears jai_calibration for an angle it cannot use; the end-of-run step
+        # needs the calibration as loaded.
+        end_calibration = jai_calibration
         for angle_idx, angle in enumerate(angles):
             if is_non_rotation_background:
                 logger.info(f"Acquiring background image ({angle_idx + 1}/{total_images})")
@@ -11835,34 +11889,18 @@ def simple_background_collection(
             # Update progress
             update_progress(angle_idx + 1, total_images)
 
-        # Reset per-channel mode and gains after background collection
-        # so subsequent operations don't inherit angle-specific settings.
-        # CRITICAL: Must disable per-channel mode entirely, not just reset values.
-        # If per-channel exposure mode stays active, subsequent set_exposure() calls
-        # (e.g., autofocus) will be silently ignored.
-        if wb_mode in ("per_angle", "simple", "camera_awb") or (
-            jai_calibration and use_per_angle_wb
-        ):
-            try:
-                hardware.camera.disable_individual_exposure()
-                hardware.camera.disable_individual_gain()
-                if wb_mode != "camera_awb":
-                    # For simple/per_angle: clear analog gains to neutral state
-                    hardware.camera.set_rb_analog_gains(analog_red=1.0, analog_blue=1.0)
-                else:
-                    # For camera_awb: preserve AWB analog gain corrections --
-                    # tissue acquisition needs the same gains for flat-field match
-                    logger.info("Camera AWB: preserving analog gain corrections through cleanup")
-                hardware.camera.set_unified_gain(1.0)
-                logger.info(
-                    "Disabled per-channel mode and reset unified gain after background collection"
-                )
-            except Exception as e:
-                logger.warning(f"Could not reset per-channel mode: {e}")
+        if angles:
+            _leave_camera_after_background(
+                hardware,
+                wb_mode,
+                end_calibration if use_per_angle_wb else jai_calibration,
+                angles[-1],
+                is_jai_camera,
+                logger,
+            )
 
         if failed_angles:
-            # Raised after the camera reset above, so the camera is not left in
-            # per-channel mode.
+            # Raised after the camera is left on a defined setting above.
             detail = "; ".join(f"{a} deg: {why}" for a, why in failed_angles.items())
             raise RuntimeError(
                 f"Background not collected for {len(failed_angles)} of {len(angles)} "
