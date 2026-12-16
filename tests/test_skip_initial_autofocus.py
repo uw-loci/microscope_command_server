@@ -90,6 +90,8 @@ def test_the_real_path_sets_exactly_these_fields_and_no_others():
     body = src[start:end]
     tail = body[body.index("Initial autofocus completed") :]
     assigned = set(re.findall(r"ctx\.([a-z_]+)(?:\.append|\.discard| =)", tail))
+    # Set only when the search found no focus; the operator's own focus is a measurement.
+    assigned.discard("af_band_fallback_positions")
     assert assigned == {
         "first_tissue_autofocus_done",
         "last_af_pos_idx",

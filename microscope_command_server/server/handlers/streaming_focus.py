@@ -1798,74 +1798,6 @@ def _wait_via_busy(
 # ----- Parabolic peak fit -----
 
 
-def _get_z_limits(settings: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
-    """Return (z_low, z_high) from config.stage.limits.z_um, or
-    (None, None) if either limit is missing. The scan retry loop
-    uses these to refuse attempts that would move the stage past
-    the user's configured safety envelope."""
-    try:
-        z_um = settings.get("stage", {}).get("limits", {}).get("z_um", {})
-        low = z_um.get("low")
-        high = z_um.get("high")
-        return (
-            float(low) if low is not None else None,
-            float(high) if high is not None else None,
-        )
-    except Exception:
-        return (None, None)
-
-
-def _narrow_z_limits_to_insert(
-    z_low: Optional[float],
-    z_high: Optional[float],
-    insert_z_limit: Optional[float],
-    retract_sign: Optional[float],
-    current_z: float,
-) -> Tuple[Optional[float], Optional[float], Optional[str]]:
-    """Pull one stage Z limit in to the insert's sample-side limit.
-
-    ``stage.limits.z_um`` is the hardware's travel envelope; on PPM it is about seven
-    times wider than any focus range, so it stops nothing short of the end stop. The
-    insert's ``z_limit_um`` is the bound on the SAMPLE side, measured by the operator
-    with the thickest sample the insert carries in focus. It replaces whichever of
-    ``z_low``/``z_high`` lies toward the sample:
-
-    * ``retract_sign`` positive (increasing Z retracts): the sample is toward lower Z,
-      so the limit is a floor and narrows ``z_low``.
-    * ``retract_sign`` negative: a ceiling, narrowing ``z_high``.
-    * ``retract_sign`` unknown: the limit is by definition on the sample side of where
-      the stage is now, so the side is read off its position relative to ``current_z``.
-      A limit equal to the current Z cannot be oriented and is ignored.
-
-    Returns ``(z_low, z_high, side)`` with ``side`` one of ``"low"``, ``"high"`` or
-    ``None`` when nothing was narrowed. Narrowing only ever moves a limit toward the
-    sample side's opposite -- it never widens.
-    """
-    if insert_z_limit is None:
-        return z_low, z_high, None
-    if retract_sign is not None and retract_sign > 0:
-        side = "low"
-    elif retract_sign is not None and retract_sign < 0:
-        side = "high"
-    elif insert_z_limit < current_z:
-        side = "low"
-    elif insert_z_limit > current_z:
-        side = "high"
-    else:
-        return z_low, z_high, None
-    if side == "low":
-        return (
-            insert_z_limit if z_low is None else max(z_low, insert_z_limit),
-            z_high,
-            side,
-        )
-    return (
-        z_low,
-        insert_z_limit if z_high is None else min(z_high, insert_z_limit),
-        side,
-    )
-
-
 def _scan_window_within_limits(
     z_center: float,
     range_um: float,
@@ -5329,18 +5261,22 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
         # range (covering new ground further in the -Z direction); on
         # edge_high we shift up. The shift never crosses outside the
         # stage Z limits from config.
-        z_low, z_high = _get_z_limits(settings)
+        # Imported here, not at module level: the acquisition package pulls in the
+        # project and tile stack on import, which this handler otherwise never needs.
+        from microscope_command_server.acquisition.retract import resolve_retract_sign
+        from microscope_command_server.acquisition.z_reference import (
+            narrow_z_limits_to_insert,
+            stage_z_limits,
+        )
+
+        z_low, z_high = stage_z_limits(settings)
         logger.info(
             "STREAM_AF:stage Z limits from config: low=%s high=%s",
             f"{z_low:.3f}" if z_low is not None else "None",
             f"{z_high:.3f}" if z_high is not None else "None",
         )
         if insert_z_limit is not None:
-            # Imported here, not at module level: the acquisition package pulls in the
-            # project and tile stack on import, which this handler otherwise never needs.
-            from microscope_command_server.acquisition.retract import resolve_retract_sign
-
-            z_low, z_high, narrowed_side = _narrow_z_limits_to_insert(
+            z_low, z_high, narrowed_side = narrow_z_limits_to_insert(
                 z_low, z_high, insert_z_limit, resolve_retract_sign(settings), initial_z
             )
             if narrowed_side is None:

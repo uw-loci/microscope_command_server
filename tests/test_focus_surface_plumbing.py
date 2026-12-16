@@ -116,7 +116,8 @@ def test_autofocus_results_hand_the_surface_their_peak_prominence():
     # The surface compares peak prominences (a clear peak must not be overruled by a
     # surface built from faint ones), so every add of a hardware.autofocus result
     # carries one: the pre-acquisition AF, the survey, and the per-tile standard AF.
-    assert 'None if initial_outcome.get("skipped") else _last_peak_prominence(hardware)' in SOURCE
+    # A skipped initial AF is not added at all (a fallback is never a measured focus).
+    assert "search_pos.x, search_pos.y, initial_z, _last_peak_prominence(hardware)" in SOURCE
     assert "prominence = _last_peak_prominence(hardware)" in SOURCE
     assert "surface.add(pos.x, pos.y, achieved, prominence)" in SOURCE
     assert "ctx.focus_surface.add(pos.x, pos.y, af_z, af_quality)" in SOURCE

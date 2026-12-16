@@ -27,7 +27,16 @@ from microscope_command_server.acquisition.frame_guard import (
     raise_if_frame_suspect,
     set_frame_check_armed,
 )
-from microscope_command_server.acquisition.retract import retract_to_safe_z
+from microscope_command_server.acquisition.retract import (
+    resolve_retract_sign,
+    retract_to_safe_z,
+)
+from microscope_command_server.acquisition.z_reference import (
+    ZBand,
+    ZReference,
+    parse_z_reference,
+    stage_z_limits,
+)
 from microscope_control.hardware.pycromanager import PycromanagerHardware
 from microscope_control.autofocus.core import AutofocusUtils
 from microscope_command_server.acquisition.flatfield import (
@@ -1834,6 +1843,21 @@ def _autofocus_or_cancel(hardware, autofocus_kwargs: dict):
         return hardware.autofocus(**autofocus_kwargs)
     except AutofocusAborted as e:
         raise _AcquisitionCancelled("Cancelled during autofocus") from e
+    except ValueError as e:
+        # The search asked for a Z beyond the stage travel: that ends this search, not the
+        # acquisition.
+        if "out of range" not in str(e).lower():
+            raise
+        z = hardware.get_current_position().z
+        return {
+            "success": False,
+            "message": f"search left the stage travel ({e})",
+            "quality_score": 0.0,
+            "peak_prominence": 0.0,
+            "attempted_z": z,
+            "at_bound": None,
+            "out_of_range": True,
+        }
 
 
 def autofocus_with_manual_fallback(
@@ -1844,6 +1868,7 @@ def autofocus_with_manual_fallback(
     fallback_z: Optional[float] = None,
     outcome: Optional[dict] = None,
     prompt_operator: bool = True,
+    z_band: Optional[ZBand] = None,
     **autofocus_kwargs,
 ):
     """
@@ -1877,7 +1902,12 @@ def autofocus_with_manual_fallback(
                  when the returned Z is a fallback rather than a measured focus, so
                  the caller does not record it as one. A skipped tile that is
                  recorded spreads its unmeasured Z to every neighbour (slide 4,
-                 2026-10-04).
+                 2026-10-04). ``band_side`` is "low"/"high" when the focus lay
+                 beyond that side of ``z_band``.
+        z_band: The band the slide's reference points allow here, or None. The
+                search is bounded to it (``z_bounds``); a focus it can only place
+                at or beyond a band edge, or a search that left the stage travel,
+                gives ``fallback_z`` without asking the operator.
         **autofocus_kwargs: Arguments to pass to hardware.autofocus(). Pass
                             ``edge_retries=N`` to enable transparent
                             peak-at-edge widen-and-shift retries inside the
@@ -1900,13 +1930,37 @@ def autofocus_with_manual_fallback(
     # It used to mean none: range(0) never ran, and the function raised "retry loop
     # exited unexpectedly" -- every focus-survey point and the no-tissue initial AF
     # failed without ever focusing.
+    if z_band is not None:
+        autofocus_kwargs["z_bounds"] = z_band.bounds
+
+    def _give_up(z: float, reason: str, side: Optional[str] = None) -> float:
+        """Image at the fallback Z without asking; marked when it is the reference prediction."""
+        if z_band is not None:
+            z = z_band.clamp(z)
+        hardware.move_to_position(Position(z=z))
+        if outcome is not None:
+            outcome["skipped"] = True
+            outcome["band_side"] = side
+        if z_band is not None:
+            _mark_band_fallback(logger, z, z_band, reason)
+        else:
+            logger.warning("  Autofocus gave no usable focus (%s); keeping Z %.2f um", reason, z)
+        return z
+
     attempts = max(1, max_retries)
     for attempt in range(attempts):
         result = _autofocus_or_cancel(hardware, autofocus_kwargs)
 
         # Check if autofocus succeeded (returns float) or failed (returns dict)
         if isinstance(result, float):
-            # Success!
+            side = z_band.side_of(result) if z_band is not None else None
+            if side is not None:
+                # A search that ignored its bounds: image at the fallback (the prediction).
+                return _give_up(
+                    fallback_z if fallback_z is not None else z_band.predicted_z,
+                    f"focus at {result:.2f} um is beyond the band's {side} edge",
+                    side,
+                )
             return result
         elif isinstance(result, dict) and result.get("success") == False:
             # Autofocus failed with primary metric
@@ -1921,6 +1975,15 @@ def autofocus_with_manual_fallback(
             # Note: p98_p2 fallback and (optionally) peak-at-edge widen-shift
             # retries are handled inside hardware.autofocus() itself.
 
+            give_up_z = fallback_z if fallback_z is not None else result["attempted_z"]
+            if result.get("out_of_range"):
+                return _give_up(give_up_z, "the search left the stage travel")
+            at_bound = result.get("at_bound")
+            if z_band is not None and at_bound in ("low", "high"):
+                return _give_up(
+                    give_up_z, f"the score was still rising at the band's {at_bound} edge", at_bound
+                )
+
             if request_manual_focus is not None and not prompt_operator:
                 skip_z = fallback_z if fallback_z is not None else result["attempted_z"]
                 logger.warning(
@@ -1932,6 +1995,8 @@ def autofocus_with_manual_fallback(
                 hardware.move_to_position(Position(z=skip_z))
                 if outcome is not None:
                     outcome["skipped"] = True
+                if z_band is not None:
+                    _mark_band_fallback(logger, skip_z, z_band, "no focus peak")
                 return skip_z
             if request_manual_focus is not None:
                 # Always show dialog, even on last attempt
@@ -1970,6 +2035,8 @@ def autofocus_with_manual_fallback(
                     logger.info("User chose to skip autofocus")
                     if outcome is not None:
                         outcome["skipped"] = True
+                    if z_band is not None and fallback_z is not None:
+                        _mark_band_fallback(logger, skip_z, z_band, "the operator skipped")
                     return skip_z
                 elif user_choice == "cancel":
                     # User chose to cancel acquisition. Raise the sentinel the
@@ -2052,6 +2119,181 @@ def _skip_fallback_z(ctx) -> Optional[float]:
     if ctx.last_accepted_af_z is not None:
         return ctx.last_accepted_af_z
     return ctx.hint_z
+
+
+#: Full autofocus results beyond the band on one side, in a row, that stop a 2D run...
+FRAME_SHIFT_CONSECUTIVE = 3
+#: ...when each was at least this far (um) from the others.
+FRAME_SHIFT_MIN_SEPARATION_UM = 1000.0
+
+
+class ZFrameShiftSuspected(Exception):
+    """Focus sits consistently off the slide's reference points: the Z frame probably moved."""
+
+
+def _apply_z_reference(ctx) -> None:
+    """Build ctx.z_reference and ctx.z_limit from the --z-reference / --z-limit flags."""
+    points = ctx.params.get("z_reference")
+    ctx.z_limit = ctx.params.get("z_limit")
+    if not points:
+        ctx.z_reference = None
+        return
+    ctx.z_reference = ZReference(points)
+    info = ctx.z_reference.describe()
+    ctx.logger.info(
+        "Slide reference focus: %d point(s), predicted by %s%s; insert Z limit %s. Every "
+        "autofocus stays in the band around the prediction.",
+        info["points"],
+        info["model"],
+        f" (fit sigma {info['sigma_um']:.2f} um)" if info["sigma_um"] is not None else "",
+        f"{ctx.z_limit:.2f} um" if ctx.z_limit is not None else "not sent",
+    )
+
+
+def _tile_z_band(ctx, x: float, y: float) -> Optional[ZBand]:
+    """The Z band autofocus may use at ``(x, y)``, or None without a reference."""
+    if not isinstance(getattr(ctx, "z_reference", None), ZReference):
+        return None
+    stage_low, stage_high = stage_z_limits(ctx.ppm_settings)
+    band = ctx.z_reference.band_at(
+        x,
+        y,
+        float(ctx.af_search_range or 0.0),
+        stage_low=stage_low,
+        stage_high=stage_high,
+        insert_z_limit=ctx.z_limit,
+        retract_sign=resolve_retract_sign(ctx.ppm_settings),
+    )
+    if band.empty:
+        ctx.logger.warning(
+            "The stage and insert limits exclude the whole focus band at X=%.0f Y=%.0f "
+            "(predicted %.2f um); holding at %.2f um",
+            x,
+            y,
+            band.raw_predicted_z,
+            band.predicted_z,
+        )
+    return band
+
+
+def _clamp_into_band(logger, z: float, band: Optional[ZBand], what: str) -> float:
+    """``z`` moved into the band (unchanged without one), logged when it moves."""
+    if band is None or band.side_of(z) is None:
+        return z
+    clamped = band.clamp(z)
+    logger.warning(
+        "  %s Z %.2f um is outside the band the slide's reference points allow "
+        "[%.2f, %.2f] um; starting at %.2f um instead",
+        what,
+        z,
+        band.low,
+        band.high,
+        clamped,
+    )
+    return clamped
+
+
+def _frame_shift_check_applies(ctx) -> bool:
+    """Only a standard 2D tiled acquisition with a reference: never Z-stacks or time-lapse."""
+    return (
+        isinstance(getattr(ctx, "z_reference", None), ZReference)
+        and not ctx.z_stack_enabled
+        and int(ctx.n_timepoints or 1) <= 1
+    )
+
+
+def _note_band_evidence(ctx, x: float, y: float, band: Optional[ZBand], outcome: dict, z) -> None:
+    """Count one full autofocus toward a suspected Z-frame shift; raise when it is consistent.
+
+    A result is evidence when the search was stopped at one side of the band (``band_side``
+    in the outcome) or measured a focus more than half the band's half-width from the
+    prediction. ``FRAME_SHIFT_CONSECUTIVE`` such results in a row, on the same side, each at
+    least ``FRAME_SHIFT_MIN_SEPARATION_UM`` from the others, with their measured offsets
+    agreeing within one half-width, cannot be a tissue fold or one false peak: the whole
+    slide reads off its reference points by one amount, which is what a stage re-zeroed
+    since the reference was measured (a power cycle) looks like. Any other full autofocus
+    result breaks the run; one closer than the separation to an earlier piece of evidence
+    neither counts nor breaks it. Stack and time-lapse runs are never stopped.
+    """
+    if band is None or not _frame_shift_check_applies(ctx):
+        return
+    streak = ctx.z_frame_evidence
+    offset = None
+    if outcome.get("skipped"):
+        side = outcome.get("band_side")
+    elif z is None:
+        side = None
+    else:
+        offset = float(z) - band.raw_predicted_z
+        side = None
+        if abs(offset) > band.half_width_um / 2.0:
+            side = "high" if offset > 0 else "low"
+    if side is None:
+        streak.clear()
+        return
+    if streak and streak[0]["side"] != side:
+        streak.clear()
+    if offset is not None:
+        offsets = [e["offset"] for e in streak if e["offset"] is not None] + [offset]
+        if max(offsets) - min(offsets) > band.half_width_um:
+            streak.clear()
+    if any(np.hypot(e["x"] - x, e["y"] - y) < FRAME_SHIFT_MIN_SEPARATION_UM for e in streak):
+        return
+    streak.append(
+        {"x": x, "y": y, "side": side, "offset": offset, "z": z, "predicted": band.predicted_z}
+    )
+    ctx.logger.warning(
+        "  Focus beyond the %s side of the reference band at X=%.0f Y=%.0f (%d of %d in a row)",
+        side,
+        x,
+        y,
+        len(streak),
+        FRAME_SHIFT_CONSECUTIVE,
+    )
+    if len(streak) >= FRAME_SHIFT_CONSECUTIVE:
+        seen = "; ".join(
+            "X=%.0f Y=%.0f: %s (predicted %.1f um)"
+            % (
+                e["x"],
+                e["y"],
+                (
+                    "focus at %.1f um" % e["z"]
+                    if e["offset"] is not None
+                    else "no focus inside the band, score still rising at its %s edge" % side
+                ),
+                e["predicted"],
+            )
+            for e in streak
+        )
+        raise ZFrameShiftSuspected(
+            f"Stopped: autofocus found the focus {'below' if side == 'low' else 'above'} the "
+            f"range this slide's reference focus points allow at {len(streak)} places in a row, "
+            f"at least {FRAME_SHIFT_MIN_SEPARATION_UM / 1000.0:.0f} mm apart ({seen}). The "
+            "stage's Z position has probably shifted since the slide was set up - the stage "
+            "was likely re-zeroed, for example by a power cycle. Set the slide up again so its "
+            "reference focus is re-measured, then restart the acquisition."
+        )
+
+
+def _mark_band_fallback(logger, z: float, band: ZBand, reason: str) -> None:
+    """Log and trace a tile imaged at the reference prediction instead of a measured focus."""
+    logger.warning(
+        "  Autofocus found no focus inside the band [%.2f, %.2f] um (%s); imaging at Z %.2f um, "
+        "predicted from the slide's reference points (%s), not a measured focus",
+        band.low,
+        band.high,
+        reason,
+        z,
+        band.source,
+    )
+    AF_EVENTS.note(
+        "fallback",
+        z=z,
+        reason=reason,
+        source="reference " + band.source,
+        band_low=band.low,
+        band_high=band.high,
+    )
 
 
 def calculate_luminance_gain(r, g, b):
@@ -2555,6 +2797,14 @@ def parse_acquisition_message(message: str) -> dict:
             elif parts[i] == "--hint-z" and i + 1 < len(parts):
                 params["hint_z"] = float(parts[i + 1])
                 i += 2
+            elif parts[i] == "--z-reference" and i + 1 < len(parts):
+                # The slide's setup focus points, "x,y,z;x,y,z;..." in stage um.
+                params["z_reference"] = parse_z_reference(parts[i + 1])
+                i += 2
+            elif parts[i] == "--z-limit" and i + 1 < len(parts):
+                # The insert's sample-side Z limit, as on STRMAFZ.
+                params["z_limit"] = float(parts[i + 1])
+                i += 2
             elif parts[i] == "--safe-z" and i + 1 < len(parts):
                 # The safe Z QPSC resolved for the mounted insert and modality; it falls
                 # back to the scope-level stage.safe_z_um, which is all the YAML alone gives.
@@ -2952,6 +3202,11 @@ class AcquisitionContext:
     af_illumination_power: Optional[float] = None  # remembered reduced AF illumination power
     hint_z: Optional[float] = None
     safe_z: Optional[float] = None
+    # The slide's reference focus points (--z-reference) and the insert's sample-side
+    # limit (--z-limit). With a reference every autofocus stays in a band around the Z
+    # it predicts; see acquisition/z_reference.py.
+    z_reference: Optional[ZReference] = None
+    z_limit: Optional[float] = None
     metadata_txt_for_positions: Optional[Path] = None
 
     # -- Infrastructure (populated by _initialize_loop_infrastructure) --
@@ -3003,6 +3258,10 @@ class AcquisitionContext:
     af_skip_count: int = 0
     # Positions whose drift sweep found no focus and held Z (the tile may be out of focus).
     af_held_positions: list = field(default_factory=list)
+    # Positions imaged at the reference prediction because autofocus found no focus in the band.
+    af_band_fallback_positions: list = field(default_factory=list)
+    # Consecutive full autofocus results beyond the band on one side; see _note_band_evidence.
+    z_frame_evidence: list = field(default_factory=list)
     # One-shot latch for the time-lapse "falling behind" warning. Set True
     # after the first overrunning timepoint so the warning fires exactly once.
     time_lapse_warning_fired: bool = False
@@ -3375,6 +3634,7 @@ def _acquisition_workflow(
         AF_EVENTS.attach_file(ctx.output_path / "af_trace.ndjson")
 
         # Phase 7: Load AF settings, resolve strategy, compute positions
+        _apply_z_reference(ctx)
         _configure_autofocus(ctx)
 
         # Phase 8: Initial autofocus at first tissue position
@@ -3710,6 +3970,13 @@ def _finalize_acquisition(ctx: AcquisitionContext) -> None:
             "out of focus: %s",
             len(ctx.af_held_positions),
             sorted(ctx.af_held_positions),
+        )
+    if ctx.af_band_fallback_positions:
+        logger.warning(
+            "Imaged at the Z predicted from the slide's reference points, not a measured "
+            "focus, at %d position(s): %s",
+            len(ctx.af_band_fallback_positions),
+            sorted(set(ctx.af_band_fallback_positions)),
         )
 
 
@@ -5342,16 +5609,25 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
         _adopt_current_focus_as_initial(ctx)
         return
 
-    # Apply Z-focus hint if provided (predicted from tilt correction model)
-    if ctx.hint_z is not None:
-        current_z = hardware.get_current_position().z
-        logger.info(f"Z-focus hint received: {ctx.hint_z:.2f} um (current Z: {current_z:.2f} um)")
-        logger.info("Moving to predicted Z position before acquisition...")
-        hardware.move_to_position(Position(z=ctx.hint_z))
-        logger.info(f"Moved to predicted Z: {ctx.hint_z:.2f} um")
-
     first_af_idx = ctx.af_positions[0]
     first_af_pos, first_af_filename = ctx.positions[first_af_idx]
+
+    # Apply Z-focus hint if provided (predicted from tilt correction model), held inside
+    # the reference band; with a reference and no hint, start at its prediction.
+    start_band = _tile_z_band(ctx, first_af_pos.x, first_af_pos.y)
+    start_z = ctx.hint_z
+    if start_z is None and start_band is not None:
+        start_z = start_band.predicted_z
+    if start_z is not None:
+        current_z = hardware.get_current_position().z
+        if ctx.hint_z is not None:
+            logger.info(
+                f"Z-focus hint received: {ctx.hint_z:.2f} um (current Z: {current_z:.2f} um)"
+            )
+        start_z = _clamp_into_band(logger, start_z, start_band, "Starting")
+        logger.info("Moving to predicted Z position before acquisition...")
+        hardware.move_to_position(Position(z=start_z))
+        logger.info(f"Moved to predicted Z: {start_z:.2f} um")
     logger.info(f"=== PRE-ACQUISITION AUTOFOCUS at position {first_af_idx} ===")
     logger.info(f"Using diagonal autofocus position: X={first_af_pos.x}, Y={first_af_pos.y}")
 
@@ -5553,9 +5829,14 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
     # inverts and walks the stage; see _guard_af_saturation.
     _guard_af_saturation(ctx, hardware, logger)
 
+    # The band where the search actually runs (the tissue search may have moved XY).
+    initial_band = _tile_z_band(ctx, search_pos.x, search_pos.y)
+    initial_fallback_z = initial_band.predicted_z if initial_band is not None else ctx.hint_z
+
     # Run autofocus (with manual fallback if no tissue found)
+    initial_outcome: dict = {}
+    initial_z = None
     try:
-        initial_outcome: dict = {}
         if tissue_found:
             logger.info("Tissue found - running autofocus with manual fallback")
             initial_z = autofocus_with_manual_fallback(
@@ -5565,7 +5846,8 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
                 request_manual_focus=ctx.request_manual_focus,
                 prompt_operator=_prompts_operator(ctx),
                 max_retries=3,
-                fallback_z=ctx.hint_z,
+                fallback_z=initial_fallback_z,
+                z_band=initial_band,
                 n_steps=ctx.af_n_steps,
                 edge_retries=ctx.af_edge_retries,
                 search_range=ctx.af_search_range,
@@ -5584,7 +5866,8 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
                 request_manual_focus=ctx.request_manual_focus,
                 prompt_operator=_prompts_operator(ctx),
                 max_retries=0,
-                fallback_z=ctx.hint_z,
+                fallback_z=initial_fallback_z,
+                z_band=initial_band,
                 n_steps=ctx.af_n_steps,
                 edge_retries=ctx.af_edge_retries,
                 search_range=ctx.af_search_range,
@@ -5595,18 +5878,31 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
             )
 
         logger.info(f"Initial autofocus completed: Z={initial_z:.2f} um")
-        if not initial_outcome.get("skipped"):
-            ctx.last_accepted_af_z = initial_z
+    except RuntimeError as e:
+        logger.error(f"Initial autofocus failed: {e}")
+        if "cancelled" in str(e).lower():
+            raise _AcquisitionCancelled() from e
+
+    if initial_z is not None and initial_outcome.get("skipped"):
+        # A fallback is not a measurement: nothing is seeded from it, and the first
+        # tissue tile runs its own full search.
+        ctx.af_skip_count += 1
+        logger.warning(
+            "Initial autofocus found no focus; Z %.2f um is a fallback, not recorded as a "
+            "measured focus",
+            initial_z,
+        )
+        if initial_band is not None:
+            ctx.af_band_fallback_positions.append(first_af_idx)
+    elif initial_z is not None:
+        ctx.last_accepted_af_z = initial_z
         ctx.first_tissue_autofocus_done = True
         # The tissue search may have left the planned tile: the Z belongs to where it ran.
         on_planned_tile = _on_planned_tile(first_af_pos, search_pos)
         ctx.completed_af_positions.append((search_pos.x, search_pos.y, initial_z))
         if ctx.focus_surface is not None:
             ctx.focus_surface.add(
-                search_pos.x,
-                search_pos.y,
-                initial_z,
-                None if initial_outcome.get("skipped") else _last_peak_prominence(hardware),
+                search_pos.x, search_pos.y, initial_z, _last_peak_prominence(hardware)
             )
         if on_planned_tile:
             ctx.last_af_pos_idx = first_af_idx
@@ -5619,12 +5915,10 @@ def _run_pre_acquisition_autofocus(ctx: AcquisitionContext) -> None:
                 search_pos.y,
                 first_af_idx,
             )
-
-    except RuntimeError as e:
-        logger.error(f"Initial autofocus failed: {e}")
-        if "cancelled" in str(e).lower():
-            raise _AcquisitionCancelled() from e
-
+    if initial_z is not None:
+        _note_band_evidence(
+            ctx, search_pos.x, search_pos.y, initial_band, initial_outcome, initial_z
+        )
     logger.info("=== Starting main acquisition loop ===")
 
 
@@ -5877,6 +6171,8 @@ def _run_focus_survey(ctx: "AcquisitionContext") -> None:
                 )
         if seed_z is None:
             seed_z = hardware.get_current_position().z
+        survey_band = _tile_z_band(ctx, pos.x, pos.y)
+        seed_z = _clamp_into_band(logger, seed_z, survey_band, f"Focus survey tile {tile_idx}")
         try:
             hardware.move_to_position(Position(x=pos.x, y=pos.y, z=seed_z))
         except Exception as move_err:
@@ -5910,13 +6206,17 @@ def _run_focus_survey(ctx: "AcquisitionContext") -> None:
             skipped_no_tissue += 1
             continue
 
+        survey_outcome: dict = {}
         try:
             z = autofocus_with_manual_fallback(
                 hardware=hardware,
                 logger=logger,
+                outcome=survey_outcome,
+                z_band=survey_band,
                 # No manual prompt during a survey: it runs unattended, and a point
                 # that will not focus is a point to skip, not a reason to stop. (With no
-                # callback a failed AF raises, so a survey point is always measured.)
+                # callback a failed AF raises; one outside the band or the stage travel
+                # comes back marked skipped.)
                 request_manual_focus=None,
                 max_retries=0,
                 # The objective's edge-retry budget, as every other autofocus here gets:
@@ -5924,7 +6224,7 @@ def _run_focus_survey(ctx: "AcquisitionContext") -> None:
                 # point far from the seed failed after one window (LC-PolScope 2026-11-12:
                 # 5 of 9 points, "after 0 retries").
                 edge_retries=ctx.af_edge_retries,
-                fallback_z=seed_z,
+                fallback_z=survey_band.predicted_z if survey_band is not None else seed_z,
                 should_abort=ctx.is_cancelled,
                 move_stage_to_estimate=True,
                 n_steps=ctx.af_n_steps,
@@ -5944,6 +6244,14 @@ def _run_focus_survey(ctx: "AcquisitionContext") -> None:
                 "Focus survey: autofocus failed at tile %d (%s) -- skipping this point",
                 tile_idx,
                 af_err,
+            )
+            failed += 1
+            continue
+        _note_band_evidence(ctx, pos.x, pos.y, survey_band, survey_outcome, z)
+        if survey_outcome.get("skipped"):
+            logger.warning(
+                "Focus survey: no focus inside the band at tile %d -- skipping this point",
+                tile_idx,
             )
             failed += 1
             continue
@@ -6277,6 +6585,8 @@ def _handle_tile_autofocus(
     # the local tissue height so the narrow window suffices. nearest_af_dist
     # also drives the full-AF fallback below (a jump with no nearby focused
     # tile to trust as a seed).
+    # The band the slide's reference points allow at this tile (None without a reference).
+    band = _tile_z_band(ctx, pos.x, pos.y)
     nearest_af_dist = float("inf")
     if ctx.completed_af_positions:
         tile_xy = np.array([[pos.x, pos.y]])
@@ -6305,6 +6615,7 @@ def _handle_tile_autofocus(
                 surface_z,
                 nearest_z,
             )
+        seed_z = _clamp_into_band(logger, seed_z, band, f"Position {pos_idx} {seed_source}")
         pos.z = seed_z
         if not needs_af:
             # Non-AF tile: this Z is the final focus for this tile, so move Z now;
@@ -6325,7 +6636,9 @@ def _handle_tile_autofocus(
         # AF tiles: the seed Z rides along in the move_to_position(pos) below,
         # then the drift sweep refines from this nearest-AF starting point.
     else:
-        pos.z = hardware.get_current_position().z
+        pos.z = _clamp_into_band(
+            logger, hardware.get_current_position().z, band, f"Position {pos_idx} current"
+        )
 
     # Stage move with retry
     logger.debug(f"Moving to position: X={pos.x}, Y={pos.y}, Z={pos.z}")
@@ -6506,7 +6819,8 @@ def _handle_tile_autofocus(
                 request_manual_focus=ctx.request_manual_focus,
                 prompt_operator=_prompts_operator(ctx),
                 max_retries=3,
-                fallback_z=_skip_fallback_z(ctx),
+                fallback_z=band.predicted_z if band is not None else _skip_fallback_z(ctx),
+                z_band=band,
                 outcome=tile_outcome,
                 should_abort=ctx.is_cancelled,
                 move_stage_to_estimate=True,
@@ -6528,6 +6842,9 @@ def _handle_tile_autofocus(
                 "standard_skipped" if tile_outcome.get("skipped") else "standard"
             )
             logger.info(f"  Standard autofocus :: New Z {new_z}")
+            if tile_outcome.get("skipped") and band is not None:
+                ctx.af_band_fallback_positions.append(pos_idx)
+            _note_band_evidence(ctx, pos.x, pos.y, band, tile_outcome, new_z)
         else:
             SMALL_GRID_SKIP_DRIFT_MAX_TILES = 9
             if len(ctx.positions) <= SMALL_GRID_SKIP_DRIFT_MAX_TILES:
@@ -6547,6 +6864,9 @@ def _handle_tile_autofocus(
                 logger.info("  Subsequent tissue position - using SWEEP drift check for speed")
                 t_af = time.perf_counter()
                 sweep_outcome: dict = {}
+                sweep_kwargs = {}
+                if band is not None:
+                    sweep_kwargs["z_bounds"] = band.bounds
                 try:
                     new_z = hardware.autofocus_sweep_drift_check(
                         range_um=ctx.af_sweep_range_um,
@@ -6555,9 +6875,28 @@ def _handle_tile_autofocus(
                         max_retries=ctx.af_edge_retries,
                         should_abort=ctx.is_cancelled,
                         outcome_out=sweep_outcome,
+                        **sweep_kwargs,
                     )
                 except AutofocusAborted as e:
                     raise _AcquisitionCancelled("Cancelled during the drift check") from e
+                except ValueError as e:
+                    # A Z beyond the stage travel ends this check, not the acquisition.
+                    if "out of range" not in str(e).lower():
+                        raise
+                    new_z = hardware.get_current_position().z
+                    sweep_outcome["held"] = f"the sweep left the stage travel ({e})"
+                if band is not None and not sweep_outcome.get("held"):
+                    side = band.side_of(new_z)
+                    if side is not None:
+                        sweep_outcome["held"] = (
+                            f"focus at {new_z:.2f} um is beyond the band's {side} edge"
+                        )
+                if band is not None and sweep_outcome.get("held"):
+                    # A check that found no focus in the band images at the prediction.
+                    new_z = band.predicted_z
+                    hardware.move_to_position(Position(z=new_z))
+                    ctx.af_band_fallback_positions.append(pos_idx)
+                    _mark_band_fallback(logger, new_z, band, sweep_outcome["held"])
                 t_af = log_timing(logger, "SWEEP drift check", t_af)
                 drift = new_z - z_before_adaptive
                 af_type_for_this_tile = "sweep"

@@ -57,7 +57,11 @@ def _load_streaming_focus():
 
 
 sf = _load_streaming_focus()
-narrow = sf._narrow_z_limits_to_insert
+from microscope_command_server.acquisition.z_reference import (  # noqa: E402
+    narrow_z_limits_to_insert,
+)
+
+narrow = narrow_z_limits_to_insert
 
 
 def test_ppm_2026_10_26_the_limit_becomes_the_floor():

@@ -18,6 +18,10 @@ Events are plain dicts, one JSON object each::
     {"seq": 60, "t": ..., "type": "end", "run": 7, "status": "ok", "z": -310.9,
      "elapsed_s": 21.4}
 
+A ``fallback`` record (``z``, ``reason``, ``source``, ``band_low``, ``band_high``; file only,
+no ``seq``) marks a tile imaged at the Z the slide's reference points predict because
+autofocus found no focus inside the allowed band.
+
 ``method`` is ``sweep`` (the full search), ``drift_check`` (the short per-tile
 search) or ``streaming``. ``status`` is ``ok``, ``failed``, ``aborted``, ``error``
 or, for streaming, ``unavailable``. Searches run one at a time on the hardware;
@@ -117,6 +121,26 @@ class AutofocusEventLog:
             for key, value in (details or {}).items():
                 event[key] = _clean(value)
             self._append(event)
+
+    def note(self, event_type: str, **fields) -> None:
+        """A record for the acquisition's ``af_trace.ndjson`` only, e.g. ``"fallback"``.
+
+        Not served over AFTRACE: readers there take every event as part of the current search.
+        """
+        with self._lock:
+            if self._file is None:
+                return
+            event = {"type": event_type, "t": round(time.time(), 3)}
+            if self._context:
+                event.update(self._context)
+            for key, value in fields.items():
+                event[key] = _clean(value)
+            try:
+                self._file.write(json.dumps(event) + "\n")
+                self._file.flush()
+            except (OSError, ValueError) as e:
+                logger.warning("Autofocus trace write failed; not writing more: %s", e)
+                self._close_file()
 
     # -- what the caller is focusing for --
 

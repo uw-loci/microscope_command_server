@@ -1782,6 +1782,52 @@ through `outcome_out`. The acquisition treats that as a failed focus: `af_type` 
 and the run ends with `Focus not found at N position(s) ...`. The tile is still acquired at that
 Z. Tests: `tests/test_initial_focus_record.py`.
 
+A failed autofocus is never a measured focus. When the pre-acquisition or a per-tile standard
+autofocus finds no focus and the tile is taken at a fallback Z (the operator skipped, or the
+strategy's `on_failure` is not `manual`), that Z is not added to the seed list or the focus
+surface and does not become the last accepted focus; the first tissue tile then runs its own
+full search. A search that asks for a Z beyond the stage travel ("Position out of range") ends
+that search as a failed autofocus, not the acquisition.
+
+### Reference focus band (--z-reference, --z-limit)
+
+```
+--z-reference "x,y,z;x,y,z;..."   # the slide's setup focus points for the objective in use, stage um
+--z-limit <um>                    # the insert's sample-side Z limit (same meaning as on STRMAFZ)
+```
+
+Both are optional. With `--z-reference` every autofocus of the acquisition (pre-acquisition,
+focus survey, per-tile standard autofocus and drift check) searches only inside a band around
+the Z the points predict at that tile:
+
+- Prediction: a least-squares plane when there are 3 or more points spread at least 500 um (RMS)
+  across their narrowest direction, else the nearest point's Z.
+- Half-width: the objective's autofocus search range + 2 x the prediction error + 3 um for
+  tissue height (about +/-44 um at 20x on PPM). The plane's error is its residual scatter (at
+  least 1 um), growing with distance outside the points; the nearest point's error grows by
+  8 um per mm of distance.
+- The band is cut to `stage.limits.z_um` and to `--z-limit` on the sample side
+  (`stage.focus.retract_sign`, as for STRMAFZ).
+
+Starting Zs (the hint, the nearest-focus seed) are moved into the band. When autofocus cannot
+measure focus inside it -- the score still rising at a band edge, a result outside it, no
+peak, or a search that left the stage travel -- the tile is imaged at the predicted Z, the log
+says `imaging at Z ... predicted from the slide's reference points`, `af_trace.ndjson` gets a
+`fallback` record, and the run ends with `Imaged at the Z predicted from the slide's reference
+points ... at N position(s)`. The predicted Z is never recorded as a measured focus. A drift
+check that finds no focus in the band also takes the predicted Z.
+
+A 2D tiled acquisition (never a Z-stack or time-lapse) stops when 3 full autofocus results in
+a row, each at least 1 mm from the others, put focus beyond the same side of the band (or
+measure it more than half the band's half-width from the prediction, on the same side and
+agreeing with each other within the band). That pattern means the stage's Z frame moved since
+the slide was set up (a re-zeroed stage after a power cycle); the message asks the operator to
+set the slide up again so its reference focus is re-measured. Code:
+`acquisition/z_reference.py`; tests: `tests/test_z_reference.py`,
+`tests/test_z_band_tile_loop.py`. The bounds are passed to microscope_control's
+`autofocus(z_bounds=...)` and `autofocus_sweep_drift_check(z_bounds=...)`, which need the
+matching microscope_control version.
+
 The end-of-run saturation summary counts channel and single-image frames as well as polarizer
 angles (`SaturationMonitor.record_channel`; `tests/test_saturation_summary_channels.py`).
 
