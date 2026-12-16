@@ -2390,6 +2390,23 @@ Unknown values fall back to `equal_mean` with a warning rather than failing, so 
 YAML typo does not take autofocus offline mid-run. The resolved value is logged on
 every run as `STREAM_AF:channel reduction = ...`.
 
+**Slide Z band (`z_band`)**
+
+The band that `--z-reference` puts around every autofocus (see "Reference focus band" above)
+takes its four tuning values from one scope-wide section, not from each objective. The values
+below are examples, not recommendations; set them from your own measurements:
+
+```yaml
+z_band:
+  tissue_height_um: 3.0             # allowance for section topography off the reference plane
+  min_prediction_error_um: 1.0      # smallest one-sigma error claimed for a prediction
+  plane_min_spread_um: 500          # RMS spread the reference points need before a plane is fitted
+  max_slide_tilt_um_per_mm: 6.2     # tilt allowed per mm of distance from the nearest point
+```
+
+Each value must be a non-negative number. Without the section, or with a value missing or
+negative, the band is off for the run and the log says why.
+
 ### Example: Validating and using approach-from-safe-Z
 
 **Step 1: Validation run (operator measurement)**
