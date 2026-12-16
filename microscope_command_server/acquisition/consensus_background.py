@@ -39,18 +39,23 @@ RECORD_FILE = "background_positions.json"
 
 
 def stage_xy_limits(settings: dict) -> Optional[dict]:
-    """The stage's XY travel from the config (``stage.limits.x_um/y_um.low/high``), or None."""
+    """The stage's XY travel from the config (``stage.limits.x_um/y_um.low/high``), or None.
+
+    Low and high are the two ends of travel in either order (on some stages the low end is the
+    larger number), so each axis is returned as its range.
+    """
     limits = (settings or {}).get("stage", {}).get("limits", {})
-    x, y = limits.get("x_um", {}), limits.get("y_um", {})
     out = {}
-    for key, axis, end in (
-        ("x_min", x, "low"),
-        ("x_max", x, "high"),
-        ("y_min", y, "low"),
-        ("y_max", y, "high"),
-    ):
-        if axis.get(end) is not None:
-            out[key] = float(axis[end])
+    for axis in ("x", "y"):
+        ends = limits.get(f"{axis}_um", {})
+        low, high = ends.get("low"), ends.get("high")
+        if low is not None and high is not None:
+            out[f"{axis}_min"] = float(min(low, high))
+            out[f"{axis}_max"] = float(max(low, high))
+        elif low is not None:
+            out[f"{axis}_min"] = float(low)
+        elif high is not None:
+            out[f"{axis}_max"] = float(high)
     return out or None
 
 

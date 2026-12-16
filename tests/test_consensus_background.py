@@ -120,6 +120,24 @@ def test_positions_outside_the_stage_limits_are_skipped(tmp_path):
     assert len(result["consensus"]["positions_um"]) == 4
 
 
+def test_a_descending_limit_pair_is_read_as_a_range():
+    # LC-PolScope: X low is the left end of travel and the larger number.
+    settings = {
+        "stage": {
+            "limits": {
+                "x_um": {"low": 22200, "high": -52800},
+                "y_um": {"low": -9000, "high": 17000},
+            }
+        }
+    }
+    assert stage_xy_limits(settings) == {
+        "x_min": -52800.0,
+        "x_max": 22200.0,
+        "y_min": -9000.0,
+        "y_max": 17000.0,
+    }
+
+
 def test_no_spacing_means_one_field_of_view(tmp_path):
     stage = FakeStage()
     result = collect_consensus_background(
