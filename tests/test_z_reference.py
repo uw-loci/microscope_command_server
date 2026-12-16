@@ -11,6 +11,13 @@ import pytest
 
 from microscope_command_server.acquisition import z_reference as zr
 
+SETTINGS = zr.ZBandSettings(
+    tissue_height_um=3.0,
+    min_prediction_error_um=1.0,
+    plane_min_spread_um=500.0,
+    max_slide_tilt_um_per_mm=6.2,
+)
+
 
 # A plane z = 150 + 2.6 um/mm in x - 1.0 um/mm in y, five points over a 20 x 10 mm slide.
 def _plane_z(x, y):
@@ -31,17 +38,19 @@ def test_parse_reads_points_and_rejects_malformed_text():
 
 
 def test_a_plane_through_well_spread_points_predicts_with_its_floor_error_at_the_centre():
-    ref = zr.ZReference(PLANE_POINTS)
+    ref = zr.ZReference(PLANE_POINTS, SETTINGS)
     assert ref.has_plane
     p = ref.predict(10000.0, 5000.0)
     assert p.source == "plane"
     assert p.z == pytest.approx(_plane_z(10000.0, 5000.0), abs=1e-6)
     # Exact plane: residual RMS 0, so the error is the floor times sqrt(1 + 1/n).
-    assert p.error_um == pytest.approx(zr.MIN_PREDICTION_ERROR_UM * math.sqrt(1 + 1 / 5), rel=1e-6)
+    assert p.error_um == pytest.approx(
+        SETTINGS.min_prediction_error_um * math.sqrt(1 + 1 / 5), rel=1e-6
+    )
 
 
 def test_the_error_grows_when_the_tile_lies_outside_the_points():
-    ref = zr.ZReference(PLANE_POINTS)
+    ref = zr.ZReference(PLANE_POINTS, SETTINGS)
     inside = ref.predict(15000.0, 5000.0).error_um
     outside = ref.predict(60000.0, 5000.0).error_um
     far = ref.predict(110000.0, 5000.0).error_um
@@ -51,31 +60,31 @@ def test_the_error_grows_when_the_tile_lies_outside_the_points():
 
 def test_residual_scatter_raises_the_error_above_the_floor():
     noisy = [(x, y, z + d) for (x, y, z), d in zip(PLANE_POINTS, [3.0, -3.0, -3.0, 3.0, 0.0])]
-    ref = zr.ZReference(noisy)
+    ref = zr.ZReference(noisy, SETTINGS)
     assert ref.predict(10000.0, 5000.0).error_um > 2.0
 
 
 def test_collinear_or_bunched_points_use_the_nearest_point():
     line = [(0.0, 0.0, 100.0), (5000.0, 0.0, 110.0), (10000.0, 0.0, 120.0)]
-    ref = zr.ZReference(line)
+    ref = zr.ZReference(line, SETTINGS)
     assert not ref.has_plane
     p = ref.predict(5100.0, 2000.0)
     assert p.source == "nearest point"
     assert p.z == 110.0
     dist_mm = math.hypot(100.0, 2000.0) / 1000.0
     assert p.error_um == pytest.approx(
-        zr.MIN_PREDICTION_ERROR_UM + zr.NEAREST_POINT_TILT_UM_PER_MM * dist_mm
+        SETTINGS.min_prediction_error_um + SETTINGS.max_slide_tilt_um_per_mm * dist_mm
     )
     bunched = [(0.0, 0.0, 100.0), (200.0, 0.0, 101.0), (0.0, 200.0, 99.0)]
-    assert not zr.ZReference(bunched).has_plane
-    assert not zr.ZReference([(0.0, 0.0, 100.0)]).has_plane
+    assert not zr.ZReference(bunched, SETTINGS).has_plane
+    assert not zr.ZReference([(0.0, 0.0, 100.0)], SETTINGS).has_plane
 
 
 def test_band_half_width_is_search_range_plus_twice_the_error_plus_tissue():
-    ref = zr.ZReference(PLANE_POINTS)
+    ref = zr.ZReference(PLANE_POINTS, SETTINGS)
     band = ref.band_at(10000.0, 5000.0, search_range_um=40.0)
     err = ref.predict(10000.0, 5000.0).error_um
-    half = 40.0 + 2 * err + zr.TISSUE_HEIGHT_ALLOWANCE_UM
+    half = 40.0 + 2 * err + SETTINGS.tissue_height_um
     assert band.half_width_um == pytest.approx(half)
     z = _plane_z(10000.0, 5000.0)
     assert band.bounds == pytest.approx((z - half, z + half))
@@ -87,7 +96,7 @@ def test_band_half_width_is_search_range_plus_twice_the_error_plus_tissue():
 
 
 def test_band_is_cut_by_stage_travel_and_by_the_insert_on_the_sample_side():
-    ref = zr.ZReference([(0.0, 0.0, -180.0)])
+    ref = zr.ZReference([(0.0, 0.0, -180.0)], SETTINGS)
     # PPM: retract_sign positive, so the insert limit -200 is a floor.
     band = ref.band_at(
         0.0, 0.0, 40.0, stage_low=-350.0, stage_high=400.0, insert_z_limit=-200.0, retract_sign=+1.0
@@ -104,7 +113,7 @@ def test_band_is_cut_by_stage_travel_and_by_the_insert_on_the_sample_side():
 
 
 def test_a_band_the_limits_exclude_collapses_onto_the_limit_and_holds_the_prediction_there():
-    ref = zr.ZReference([(0.0, 0.0, 150.0)])
+    ref = zr.ZReference([(0.0, 0.0, 150.0)], SETTINGS)
     band = ref.band_at(0.0, 0.0, 40.0, insert_z_limit=300.0, retract_sign=+1.0)
     assert band.empty
     assert band.low == band.high == 300.0
@@ -119,3 +128,31 @@ def test_stage_limits_come_from_the_yaml_and_missing_ones_are_none():
     )
     assert zr.stage_z_limits({}) == (None, None)
     assert zr.stage_z_limits(None) == (None, None)
+
+
+def test_settings_come_from_the_yaml_section():
+    settings, problem = zr.ZBandSettings.from_section(
+        {
+            "tissue_height_um": 3,
+            "min_prediction_error_um": 1,
+            "plane_min_spread_um": 500,
+            "max_slide_tilt_um_per_mm": 6.2,
+        }
+    )
+    assert problem is None
+    assert settings.max_slide_tilt_um_per_mm == 6.2
+
+
+def test_a_missing_or_bad_section_turns_the_band_off_with_a_reason():
+    assert zr.ZBandSettings.from_section(None) == (None, "autofocus YAML has no z_band section")
+    settings, problem = zr.ZBandSettings.from_section({"tissue_height_um": 3})
+    assert settings is None and "min_prediction_error_um" in problem
+    settings, problem = zr.ZBandSettings.from_section(
+        {
+            "tissue_height_um": -1,
+            "min_prediction_error_um": 1,
+            "plane_min_spread_um": 500,
+            "max_slide_tilt_um_per_mm": 6,
+        }
+    )
+    assert settings is None and "tissue_height_um" in problem

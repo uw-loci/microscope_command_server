@@ -33,6 +33,7 @@ from microscope_command_server.acquisition.retract import (
 )
 from microscope_command_server.acquisition.z_reference import (
     ZBand,
+    ZBandSettings,
     ZReference,
     parse_z_reference,
     stage_z_limits,
@@ -2138,7 +2139,16 @@ def _apply_z_reference(ctx) -> None:
     if not points:
         ctx.z_reference = None
         return
-    ctx.z_reference = ZReference(points)
+    settings = getattr(ctx, "z_band_settings", None)
+    if settings is None:
+        ctx.logger.warning(
+            "Slide reference focus sent, but the Z band is off for this run: %s. Add the "
+            "z_band section to autofocus_<scope>.yml to keep autofocus near the slide's focus.",
+            getattr(ctx, "z_band_problem", None) or "no z_band settings",
+        )
+        ctx.z_reference = None
+        return
+    ctx.z_reference = ZReference(points, settings)
     info = ctx.z_reference.describe()
     ctx.logger.info(
         "Slide reference focus: %d point(s), predicted by %s%s; insert Z limit %s. Every "
@@ -3206,6 +3216,9 @@ class AcquisitionContext:
     # limit (--z-limit). With a reference every autofocus stays in a band around the Z
     # it predicts; see acquisition/z_reference.py.
     z_reference: Optional[ZReference] = None
+    # The z_band section of autofocus_<scope>.yml, or None with the reason it is missing.
+    z_band_settings: Optional[ZBandSettings] = None
+    z_band_problem: Optional[str] = None
     z_limit: Optional[float] = None
     metadata_txt_for_positions: Optional[Path] = None
 
@@ -3634,8 +3647,8 @@ def _acquisition_workflow(
         AF_EVENTS.attach_file(ctx.output_path / "af_trace.ndjson")
 
         # Phase 7: Load AF settings, resolve strategy, compute positions
-        _apply_z_reference(ctx)
         _configure_autofocus(ctx)
+        _apply_z_reference(ctx)
 
         # Phase 8: Initial autofocus at first tissue position
         with AF_EVENTS.context("Initial focus"):
@@ -5029,6 +5042,10 @@ def _configure_autofocus(ctx: AcquisitionContext) -> None:
 
     with open(autofocus_file, "r") as f:
         autofocus_config = yaml.safe_load(f)
+    # The acquisition Z band's tuning values (scope-wide, not per objective).
+    ctx.z_band_settings, ctx.z_band_problem = ZBandSettings.from_section(
+        (autofocus_config or {}).get("z_band")
+    )
 
     # Find settings for current objective
     af_settings_list = autofocus_config.get("autofocus_settings", [])

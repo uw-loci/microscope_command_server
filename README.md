@@ -1800,12 +1800,15 @@ Both are optional. With `--z-reference` every autofocus of the acquisition (pre-
 focus survey, per-tile standard autofocus and drift check) searches only inside a band around
 the Z the points predict at that tile:
 
-- Prediction: a least-squares plane when there are 3 or more points spread at least 500 um (RMS)
-  across their narrowest direction, else the nearest point's Z.
-- Half-width: the objective's autofocus search range + 2 x the prediction error + 3 um for
-  tissue height (about +/-44 um at 20x on PPM). The plane's error is its residual scatter (at
-  least 1 um), growing with distance outside the points; the nearest point's error grows by
-  8 um per mm of distance.
+- Prediction: a least-squares plane when there are 3 or more points spread at least
+  `plane_min_spread_um` (RMS) across their narrowest direction, else the nearest point's Z.
+- Half-width: the objective's autofocus search range + 2 x the prediction error +
+  `tissue_height_um`. The plane's error is its residual scatter (at least
+  `min_prediction_error_um`), growing with distance outside the points; the nearest point's
+  error grows by `max_slide_tilt_um_per_mm` per mm of distance.
+- The four values are the `z_band` section of `autofocus_<scope>.yml`, each with a comment
+  saying where it came from. Without that section, or with a value missing or negative, the
+  band is off for the run and the server logs why.
 - The band is cut to `stage.limits.z_um` and to `--z-limit` on the sample side
   (`stage.focus.retract_sign`, as for STRMAFZ).
 

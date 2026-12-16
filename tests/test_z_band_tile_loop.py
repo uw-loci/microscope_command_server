@@ -153,6 +153,14 @@ def _ctx(scope, tmp_path, reference=True, hint_z=None, z_stack=False, n_tiles=le
         # The flags as the parser leaves them in params, applied the way the run applies them.
         ctx.params["z_reference"] = list(REFERENCE)
         ctx.params["z_limit"] = -200.0
+        from microscope_command_server.acquisition.z_reference import ZBandSettings
+
+        ctx.z_band_settings = ZBandSettings(
+            tissue_height_um=3.0,
+            min_prediction_error_um=1.0,
+            plane_min_spread_um=500.0,
+            max_slide_tilt_um_per_mm=6.2,
+        )
         if hasattr(wf, "_apply_z_reference"):
             wf._apply_z_reference(ctx)
     return ctx
@@ -344,3 +352,12 @@ def test_a_fallback_tile_is_marked_in_the_log_and_the_trace(tmp_path, caplog):
     records = [line for line in trace.read_text().splitlines() if '"fallback"' in line]
     assert len(records) == 1 and '"z": 150.0' in records[0]
     assert ctx.af_band_fallback_positions == [1]
+
+
+def test_without_the_yaml_section_the_band_is_off_and_says_why(tmp_path):
+    ctx = _ctx(FakeScope(peak=150.0), tmp_path, reference=False)
+    ctx.params["z_reference"] = list(REFERENCE)
+    ctx.z_band_settings = None
+    ctx.z_band_problem = "autofocus YAML has no z_band section"
+    wf._apply_z_reference(ctx)
+    assert ctx.z_reference is None
