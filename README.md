@@ -2639,7 +2639,7 @@ present in both is a surface rather than the sample.
 
 **Important**: This package depends on `microscope-imageprocessing` (required) and `microscope-control` (required).
 Optional dependencies:
-- `ppm-library` -- only needed for PPM (polarized light) modality support
+- `ppm-library` (1.7.0 or later) -- only needed for PPM (polarized light) modality support
 - `polscope-library` -- only needed for LC-PolScope birefringence reconstruction
 
 See the [QPSC Installation Guide](https://github.com/uw-loci/QPSC#automated-installation-windows) for complete setup instructions.

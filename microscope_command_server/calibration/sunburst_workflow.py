@@ -121,6 +121,7 @@ def run_sunburst_calibration(
 
             image_path = Path(existing_image_path)
             extra_info = None
+            white_level = _file_white_level(image, image_path)
         else:
             # Read current camera settings for reporting (do NOT modify them)
             extra_info = _read_current_camera_settings(hardware, logger)
@@ -128,11 +129,12 @@ def run_sunburst_calibration(
             # Acquire with current camera settings as-is
             logger.info("Acquiring calibration image with current camera settings...")
             image, metadata = hardware.snap_image()
+            white_level, bits = _camera_white_level(image, hardware)
 
             # Save the raw calibration image
             image_filename = f"{calibration_name}_image.tif"
             image_path = output_path / image_filename
-            _save_calibration_image(image, image_path, logger)
+            _save_calibration_image(image, image_path, logger, significant_bits=bits)
             logger.info(f"Saved calibration image: {image_path}")
 
         # === Library calls: all calibration logic ===
@@ -161,13 +163,16 @@ def run_sunburst_calibration(
         mask_filename = f"{calibration_name}_mask.png"
         mask_path = output_path / mask_filename
         try:
-            calibrator.save_detection_mask(image, mask_path)
+            calibrator.save_detection_mask(image, mask_path, white_level=white_level)
             logger.info(f"Saved detection mask: {mask_path}")
         except Exception as e:
             logger.warning(f"Failed to save debug mask: {e}")
 
         # Run calibration
-        result = calibrator.calibrate(str(image_path), center=center, debug_plot=False)
+        logger.info("White level of the calibration image: %s", white_level)
+        result = calibrator.calibrate(
+            str(image_path), center=center, debug_plot=False, white_level=white_level
+        )
 
         # Log results
         spokes_detected = len(result.samples)
@@ -198,7 +203,12 @@ def run_sunburst_calibration(
         plot_filename = f"{calibration_name}_plot.png"
         plot_path = output_path / plot_filename
         try:
-            result.save_plot(plot_path, image, calibrator, extra_info=extra_info)
+            plot_image = image
+            if white_level is not None and image.dtype != np.uint8:
+                from ppm_library.imaging.ppm_image import to_uint8_rgb
+
+                plot_image = to_uint8_rgb(image, str(image_path), white_level=white_level)
+            result.save_plot(plot_path, plot_image, calibrator, extra_info=extra_info)
             logger.info(f"Saved calibration plot: {plot_path}")
         except Exception as e:
             logger.error(f"Failed to create calibration plot: {e}")
@@ -214,6 +224,7 @@ def run_sunburst_calibration(
             "calibration_path": str(calibration_path),
             "image_path": str(image_path),
             "mask_path": str(mask_path),
+            "white_level": white_level,
             "warnings": warnings_list,
         }
 
@@ -308,7 +319,73 @@ def _read_current_camera_settings(hardware, logger) -> Dict[str, str]:
     return extra_info
 
 
-def _save_calibration_image(image: np.ndarray, path: Path, logger) -> None:
+def _camera_white_level(image: np.ndarray, hardware) -> Tuple[Optional[float], Optional[int]]:
+    """The white level of an image just taken, from the camera's significant bits.
+
+    Args:
+        image: the acquired image
+        hardware: hardware interface, asked for the camera's bit depth and pixel format
+
+    Returns:
+        (white level, significant bits). (255, None) for uint8 and (None, None) for a float
+        image, whose scale the calibration library defines itself.
+
+    Raises:
+        ValueError: an integer image wider than 8 bits from a camera that reports neither
+            a bit depth nor a pixel format with a number in it.
+    """
+    if image.dtype == np.uint8:
+        return 255.0, None
+    if not np.issubdtype(image.dtype, np.integer):
+        return None, None
+    from microscope_command_server.calibration.camera_checks import camera_snapshot
+
+    summary, _ = camera_snapshot(hardware)
+    bits = summary.get("significant_bits")
+    if not bits:
+        raise ValueError(
+            f"the white level of this {image.dtype} image is unknown: the camera reported no "
+            "bit depth and no pixel format that names one, and it is never guessed from the "
+            "brightest pixel. Set the camera's pixel format in Micro-Manager (for example "
+            "8-bit RGB or a 12-bit format) so that it reports its bit depth, then run the "
+            "calibration again. No image was saved."
+        )
+    return float((1 << int(bits)) - 1), int(bits)
+
+
+def _file_white_level(image: np.ndarray, path: Path) -> Optional[float]:
+    """The white level of a saved calibration image, from what the file records.
+
+    Args:
+        image: the image as loaded
+        path: the file it came from
+
+    Returns:
+        255 for uint8, None for a float image, else the level from the file's OME
+        SignificantBits.
+
+    Raises:
+        ValueError: an integer image wider than 8 bits whose file records no significant bits.
+    """
+    if image.dtype == np.uint8:
+        return 255.0
+    if not np.issubdtype(image.dtype, np.integer):
+        return None
+    from ppm_library.imaging.ppm_image import recorded_white_level
+
+    recorded = recorded_white_level(path)
+    if recorded is None:
+        raise ValueError(
+            f"the white level of {path} ({image.dtype}) is unknown: the file does not record "
+            "its significant bits, and the white level is never guessed from the brightest "
+            "pixel. Acquire the calibration image again; images saved by this version record it."
+        )
+    return float(recorded)
+
+
+def _save_calibration_image(
+    image: np.ndarray, path: Path, logger, significant_bits: Optional[int] = None
+) -> None:
     """
     Save calibration image as TIFF.
 
@@ -316,10 +393,25 @@ def _save_calibration_image(image: np.ndarray, path: Path, logger) -> None:
         image: Image array (H, W, C) or (H, W)
         path: Output path
         logger: Logger instance
+        significant_bits: bits of each pixel that carry data, recorded in the file as OME
+            SignificantBits; None writes a plain TIFF
     """
     try:
         import tifffile
 
+        if significant_bits:
+            rgb = image.ndim == 3 and image.shape[2] == 3
+            tifffile.imwrite(
+                str(path),
+                image,
+                ome=True,
+                photometric="rgb" if rgb else "minisblack",
+                metadata={
+                    "axes": "YXS" if rgb else "YX",
+                    "SignificantBits": int(significant_bits),
+                },
+            )
+            return
         tifffile.imwrite(str(path), image)
     except ImportError:
         # Fall back to PIL
