@@ -331,7 +331,7 @@ background directory:
 
 Any channel whose file is present is flat-field corrected via
 `BackgroundCorrectionUtils.apply_flat_field_correction` using the configured
-method. `divide` is the default and the only method: `raw * mean(background) / background`,
+method. `divide` is the default: `raw * mean(background) / background`,
 the flat half of the usual `(raw - dark) / (flat - dark)` correction (Model 2014 for
 fluorescence; Marty 2007 for brightfield, where the image is divided by the blank field, not
 reduced by it). The dark half is the offset of a flat-field profile (`FLATFIT`, below), which
@@ -344,6 +344,18 @@ methods from that package. Channels whose file is missing are skipped
 silently -- they are acquired without correction. The loader also accepts
 the flat alternates `{background_dir}/{channel_id}.tif` and
 `{channel_id}.tiff` for convenience.
+
+The other method is `none`: background correction enabled with `--bg-method none` saves the
+images raw, for a user who wants uncorrected data on purpose. No background is loaded or
+divided, in a tile acquisition, a Z-stack (`ZSTACK`), a time-lapse (`TLAPSE`) and a corrected
+snap (`CORRECTFRAME`, which then returns the frame as it came from the camera and needs no
+`--bg-folder`). The server log has one WARNING at the start of the run, and
+`acquisition_metadata.json` records `bg_correction_method: "none"`,
+`bg_correction_raw_requested: true` and `bg_correction_applied: false`. The name is matched
+exactly, in lower case. LC-PolScope is the exception: its background images go into the
+reconstruction whatever the method says, so `none` changes nothing there. A flat-field profile
+sent with `--flatfield-folder` in the same message is not applied either, with a WARNING
+naming the folder.
 
 References for the correction: Model MA (2014). Intensity calibration and flat-field correction
 for fluorescence microscopes. *Current Protocols in Cytometry* 68.

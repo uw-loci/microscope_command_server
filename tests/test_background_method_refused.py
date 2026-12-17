@@ -50,7 +50,7 @@ def test_the_accepted_names_come_from_the_processing_package(monkeypatch):
         (False, "subtract"),
         (False, "median"),
         (True, "divide"),
-        # LC-PolScope sends enabled with 'none': its background goes into the reconstruction.
+        # 'none' is a raw run (tests/test_background_none_saves_raw.py).
         (True, "none"),
         (True, None),
         (False, None),

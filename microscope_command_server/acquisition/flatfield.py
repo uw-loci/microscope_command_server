@@ -29,16 +29,16 @@ def refuse_unavailable_background_method(enabled: bool, method: Optional[str]) -
 
     Args:
         enabled: whether background correction was requested for the run.
-        method: the requested method name. None (the default, 'divide') and 'none' (no
-            division; what LC-PolScope sends, whose background goes into the reconstruction)
-            pass, as does any name microscope_imageprocessing accepts.
+        method: the requested method name. None (the default, 'divide') and 'none' (raw
+            tiles, see raw_tiles_requested) pass, as does any name microscope_imageprocessing
+            accepts.
     """
     if not enabled or method is None or method == "none":
         return
     accepted = _accepted_background_methods()
     if method in accepted:
         return
-    valid = ", ".join(repr(m) for m in accepted)
+    valid = ", ".join(repr(m) for m in accepted if m != "none")
     if method == "subtract":
         message = (
             "Acquisition refused: background correction method 'subtract' was removed (it never "
@@ -50,11 +50,51 @@ def refuse_unavailable_background_method(enabled: bool, method: Optional[str]) -
     else:
         message = (
             f"Acquisition refused: unknown background correction method {method!r}. Set "
-            f"background_correction.method to {valid} in the imageprocessing configuration, or "
-            "turn background correction off."
+            f"background_correction.method to {valid} in the imageprocessing configuration "
+            "('none' saves raw tiles), or turn background correction off."
         )
     logger.error(message)
     raise ValueError(message)
+
+
+RAW_TILES_WARNING = (
+    "Background correction method 'none': images are saved raw, with NO flat-field correction "
+    "(no background or flat-field profile is loaded or applied). This was requested by the client."
+)
+
+
+def raw_tiles_requested(enabled: bool, method: Optional[str], modality: Optional[str]) -> bool:
+    """Whether the run asks for raw tiles: correction on with method 'none'.
+
+    Args:
+        enabled: whether background correction was requested for the run.
+        method: the requested method name.
+        modality: modality name or scan type. LC-PolScope never counts: its background goes
+            into the reconstruction, not into a division of the tiles, whatever the method.
+
+    Returns:
+        True when no background may be loaded or divided and the run must be recorded as
+        uncorrected.
+    """
+    if not enabled or method != "none":
+        return False
+    from microscope_command_server.modality import get_config
+    from microscope_command_server.modality.lcpolscope import LCPOLSCOPE_CONFIG
+
+    return get_config(modality or "") is not LCPOLSCOPE_CONFIG
+
+
+def flatfield_folder_for_run(raw_requested: bool, folder: Optional[str]) -> Optional[str]:
+    """The flat-field profile folder to load: none for a raw run, with a warning naming it.
+
+    Args:
+        raw_requested: result of raw_tiles_requested for the run.
+        folder: the flat-field profile folder the client sent, if any.
+    """
+    if raw_requested and folder:
+        logger.warning("Flat-field profiles in %s not applied: raw tiles were requested", folder)
+        return None
+    return folder
 
 
 class FlatfieldCorrector:

@@ -42,6 +42,9 @@ from microscope_control.hardware.pycromanager import PycromanagerHardware
 from microscope_control.autofocus.core import AutofocusUtils
 from microscope_command_server.acquisition.flatfield import (
     FlatfieldCorrector,
+    RAW_TILES_WARNING,
+    flatfield_folder_for_run,
+    raw_tiles_requested,
     refuse_unavailable_background_method,
 )
 from microscope_command_server.acquisition.tiles import TileConfigUtils
@@ -1578,6 +1581,10 @@ def write_acquisition_metadata(
         # False when the folder or every file was missing and the run went uncorrected.
         acq_params["bg_correction_enabled"] = params.get("background_correction_enabled", False)
         acq_params["bg_correction_method"] = params.get("background_correction_method")
+        # True when method 'none' asked for raw tiles: uncorrected on purpose, not by a failure.
+        acq_params["bg_correction_raw_requested"] = bool(
+            params.get("background_correction_raw_requested", False)
+        )
         acq_params["bg_profile"] = params.get("background_profile")
         acq_params["bg_folder"] = params.get("background_folder")
         acq_params["bg_disabled_angles"] = params.get("background_disabled_angles", [])
@@ -4194,6 +4201,12 @@ def _prepare_acquisition(
     refuse_unavailable_background_method(
         background_correction_enabled, background_correction_method
     )
+    params["background_correction_raw_requested"] = raw_tiles_requested(
+        background_correction_enabled, background_correction_method, params.get("scan_type")
+    )
+    if params["background_correction_raw_requested"]:
+        logger.warning(RAW_TILES_WARNING)
+        background_correction_enabled = False
     background_disabled_angles = params.get("background_disabled_angles", [])
     white_balance_enabled = params.get("white_balance_enabled", True)
     save_raw_tiles = params.get("save_raw", False)
@@ -4404,7 +4417,10 @@ def _prepare_acquisition(
     # The alternative to background images: QPSC sends one or the other, and a run never gets both.
     # The keys are channel ids, so a profile set fitted per channel is applied per channel.
     flatfield = FlatfieldCorrector.load(
-        params.get("flatfield_folder"), params.get("channels") or ()
+        flatfield_folder_for_run(
+            params["background_correction_raw_requested"], params.get("flatfield_folder")
+        ),
+        params.get("channels") or (),
     )
     params["flatfield_loaded"] = flatfield.loaded
     if flatfield.loaded and (background_images or channel_background_images):

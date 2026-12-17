@@ -14,6 +14,7 @@ import logging
 
 import numpy as np
 
+from microscope_command_server.acquisition.flatfield import raw_tiles_requested
 from microscope_command_server.server.stuck_call import report_if_stuck
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,7 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
 
     Payload (variable length, terminated by END_MARKER, like SNAP):
     ``--bg-folder <folder> [--bg-method divide] [--modality <name>]``.
+    ``--bg-method none`` (outside LC-PolScope) sends the frame uncorrected and needs no folder.
     The folder is the leaf QPSC resolved under the active background profile for the
     current detector, modality, magnification and white balance mode: the same folder an
     ACQUIRE would be sent. The server never derives a background folder itself, so
@@ -178,11 +180,12 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
             _fail("Connection closed while reading the CORRECTFRAME message")
             return
         bg_folder = params.get("--bg-folder")
-        if not bg_folder:
-            _fail("No --bg-folder in the CORRECTFRAME message (choose a background profile)")
-            return
         method = params.get("--bg-method") or "divide"
         modality = params.get("--modality") or "?"
+        raw_requested = raw_tiles_requested(True, method, modality)
+        if not bg_folder and not raw_requested:
+            _fail("No --bg-folder in the CORRECTFRAME message (choose a background profile)")
+            return
 
         # Step 1: pull current frame (identical to GETFRAME).
         image, _ = live_frame(hardware)
@@ -190,6 +193,13 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
             # No frame available -- behave like GETFRAME and send a zero
             # header. The Java client treats this as "skip the snap".
             conn.sendall(struct.pack(">5i", 0, 0, 0, 0, 0))
+            return
+
+        if raw_requested:
+            _send_frame(conn, image)
+            logger.info(
+                "CORRECTFRAME: method 'none', frame sent uncorrected (modality=%s)", modality
+            )
             return
 
         # Step 2: determine current rotation angle (0 for non-rotation modalities).
@@ -230,15 +240,7 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
             return
 
         # Step 5: send back same wire format as GETFRAME.
-        h, w = corrected.shape[:2]
-        channels = 1 if corrected.ndim == 2 else corrected.shape[2]
-        bpp = corrected.dtype.itemsize
-
-        if corrected.dtype == np.uint16:
-            corrected = corrected.astype(">u2")
-        raw_bytes = np.ascontiguousarray(corrected).tobytes()
-        header = struct.pack(">5i", w, h, channels, bpp, len(raw_bytes))
-        conn.sendall(header + raw_bytes)
+        w, h, channels, bpp = _send_frame(conn, corrected)
         logger.info(
             "CORRECTFRAME OK: %dx%d, %d ch, %d-bit (modality=%s, angle=%s, folder=%s)",
             w,
@@ -255,6 +257,18 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
             _fail(f"Internal error: {e}")
         except Exception:
             pass
+
+
+def _send_frame(conn, frame):
+    """Send one frame in the GETFRAME wire format; returns (width, height, channels, bytes per sample)."""
+    h, w = frame.shape[:2]
+    channels = 1 if frame.ndim == 2 else frame.shape[2]
+    bpp = frame.dtype.itemsize
+    if frame.dtype == np.uint16:
+        frame = frame.astype(">u2")
+    raw_bytes = np.ascontiguousarray(frame).tobytes()
+    conn.sendall(struct.pack(">5i", w, h, channels, bpp, len(raw_bytes)) + raw_bytes)
+    return w, h, channels, bpp
 
 
 def _read_flag_message(conn, flags, timeout=5.0, max_bytes=65536):

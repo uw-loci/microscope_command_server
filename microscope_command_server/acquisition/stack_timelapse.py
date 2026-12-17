@@ -23,6 +23,9 @@ from typing import List, Dict, Optional, Tuple, Callable
 
 from microscope_command_server.acquisition.flatfield import (
     FlatfieldCorrector,
+    RAW_TILES_WARNING,
+    flatfield_folder_for_run,
+    raw_tiles_requested,
     refuse_unavailable_background_method,
 )
 
@@ -89,7 +92,8 @@ def acquire_z_stack(
             images. Layout matches the bounded-acquisition workflow's loader
             (BackgroundCorrectionUtils.load_background_images) -- typically
             {folder}/{angle}.tif or {folder}/{angle}/background.tif.
-        background_correction_method: "divide" (flat-field), the only method.
+        background_correction_method: "divide" (flat-field), or "none": the images are
+            saved raw and no background is loaded.
         flatfield_folder: Flat-field profile folder, the alternative to background images.
         n_timepoints: Number of timepoints (default 1 = pure Z-stack).
             Combined with z_step, supports Z+T output (SizeT, SizeZ both > 1).
@@ -110,6 +114,12 @@ def acquire_z_stack(
     refuse_unavailable_background_method(
         background_correction_enabled, background_correction_method
     )
+    raw_requested = raw_tiles_requested(
+        background_correction_enabled, background_correction_method, modality
+    )
+    if raw_requested:
+        logger.warning(RAW_TILES_WARNING)
+        background_correction_enabled = False
     output_path = Path(output_folder).resolve()
     try:
         output_path.mkdir(parents=True, exist_ok=True)
@@ -178,7 +188,7 @@ def acquire_z_stack(
         angles=angles,
     )
     bg_active = bool(background_images)
-    flatfield = FlatfieldCorrector.load(flatfield_folder)
+    flatfield = FlatfieldCorrector.load(flatfield_folder_for_run(raw_requested, flatfield_folder))
 
     saved_files = []
     # Validate T params
@@ -515,6 +525,9 @@ def acquire_z_stack(
         "files": saved_files,
         "projected_file": projected_file,
         "elapsed_seconds": elapsed,
+        "background_correction": _background_correction_done(
+            raw_requested, bg_active, background_correction_method
+        ),
     }
 
 
@@ -565,6 +578,12 @@ def acquire_time_lapse(
     refuse_unavailable_background_method(
         background_correction_enabled, background_correction_method
     )
+    raw_requested = raw_tiles_requested(
+        background_correction_enabled, background_correction_method, modality
+    )
+    if raw_requested:
+        logger.warning(RAW_TILES_WARNING)
+        background_correction_enabled = False
     output_path = Path(output_folder).resolve()
     try:
         output_path.mkdir(parents=True, exist_ok=True)
@@ -618,7 +637,7 @@ def acquire_time_lapse(
         angles=angles,
     )
     bg_active = bool(background_images)
-    flatfield = FlatfieldCorrector.load(flatfield_folder)
+    flatfield = FlatfieldCorrector.load(flatfield_folder_for_run(raw_requested, flatfield_folder))
 
     saved_files = []
     # Buffer per-angle frames so we can emit a single multi-page OME-TIFF
@@ -760,12 +779,22 @@ def acquire_time_lapse(
         "output_folder": str(output_path),
         "files": saved_files,
         "elapsed_seconds": elapsed,
+        "background_correction": _background_correction_done(
+            raw_requested, bg_active, background_correction_method
+        ),
     }
 
 
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+
+
+def _background_correction_done(raw_requested: bool, bg_active: bool, method: str) -> str:
+    """What was done to the images, for the result: the method, raw on request, or nothing."""
+    if raw_requested:
+        return "none (raw tiles)"
+    return (method or "divide") if bg_active else "not applied"
 
 
 def _load_background_images_for_angles(
