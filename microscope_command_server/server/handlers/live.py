@@ -317,19 +317,6 @@ def _read_flag_message(conn, flags, timeout=5.0, max_bytes=65536):
     return out
 
 
-def _strip_mag_suffix(modality):
-    """Strip a trailing _<n>x magnification suffix from a modality id.
-
-    e.g. ``ppm_20x`` -> ``ppm``. Mirrors ``HardwareKey.stripMagnificationSuffix``
-    in the Java side so the same modality lookup keys work in both halves.
-    """
-    if not modality:
-        return modality
-    import re
-
-    return re.sub(r"_\d+x$", "", modality, flags=re.IGNORECASE)
-
-
 def handle_strtseq(conn, client, hardware, settings, **kwargs):
     """Start continuous sequence acquisition (core-level, bypasses MM live window).
 

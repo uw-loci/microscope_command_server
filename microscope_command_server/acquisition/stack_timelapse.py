@@ -17,7 +17,6 @@ Future expansion notes:
 import math
 import time
 import logging
-import numpy as np
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Callable
 
@@ -937,23 +936,6 @@ def _apply_wb_for_snap(hardware, jai_calibration, angle, modality, logger):
         )
     except Exception as e:
         logger.debug(f"Could not apply WB for angle {angle}: {e}")
-
-
-def _save_image(image: np.ndarray, filepath: Path, metadata: dict):
-    """Save an image as TIFF with basic metadata."""
-    try:
-        import tifffile
-
-        tifffile.imwrite(str(filepath), image, metadata=metadata)
-    except ImportError:
-        # Fallback: save as raw numpy
-        from PIL import Image as PILImage
-
-        if image.ndim == 3 and image.shape[2] == 3 or image.ndim == 2:
-            PILImage.fromarray(image).save(str(filepath))
-        else:
-            np.save(str(filepath).replace(".tif", ".npy"), image)
-    logger.debug(f"Saved: {filepath}")
 
 
 def _write_biref_stack(
