@@ -224,7 +224,11 @@ on top of the existing angle-based flags:
   per channel instead of per-angle, saving as `{channel_id}.tif` under the
   output folder. Useful for widefield illumination systems where per-channel
   backgrounds (with channel-specific optics and illumination) better represent
-  the correction needed during acquisition.
+  the correction needed during acquisition. A channel with no `exposure_ms` (neither in
+  the modality's channel entry nor in the profile's `channel_overrides`) gets no
+  background: it is skipped and an ERROR names the channel and the missing setting. The
+  other channels are still collected. The server does not fall back to a made-up
+  exposure.
 - `--positions <n>` and `--spacing-um <um>` -- BGACQUIRE only: collect the background at
   `n` positions (5 = the current spot and its four neighbors, 9 = a 3 x 3 grid; default 1, the
   current spot alone) `spacing-um` apart (0 = one field of view), and write each background
@@ -1864,6 +1868,17 @@ complete, then re-issue the autofocus command.
 yet reached the cancel check), any client's new acquisition is refused with the reply
 `BUSY:CANCELLING`; once that run has stopped, the next acquisition starts normally. A refusal
 because another run is simply in progress replies `BUSY:ACQUIRING`.
+
+The other commands that move the stage, the focus drive or the polarizer on their own
+initiative are refused the same way while an acquisition is running or cancelling: the
+autofocus tests and benchmark (`TESTAF`, `TESTADAF`, `TESTAFV`, `AFBENCH`), the Z probes
+(`PROBEZ`, `PRBSAFZ`), tissue search (`FINDTISS`), rapid scan (`RPDSCAN`), background
+collection (`BGACQUIRE`), Z-stacks (`ZSTACK`), time-lapses (`TLAPSE`), the white balance and
+polarizer calibrations (`WBCALIBR`, `WBSIMPLE`, `WBPPM`, `POLCAL`) and the PPM sensitivity and
+birefringence tests (`PPMSENS`, `PPMBIREF`). The reply is `FAILED:busy: an acquisition is running
+for <addr>; refusing to <what> under it`, and the message that follows is discarded. `PROBEZ` has
+no message and replies `PROBEZFL`. The operator's manual moves (`MOVE`, `MOVEZ`, `MOVEXYZ`,
+`MOVER`) and the status and cancel commands are not refused.
 
 ### Live is stopped for the scan and restarted after it
 
