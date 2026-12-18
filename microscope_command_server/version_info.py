@@ -140,6 +140,12 @@ def collect_versions() -> dict[str, str]:
         versions[display_name] = _safe_version(pkg_name)
     versions["Python"] = platform.python_version()
     versions["OS"] = f"{platform.system()} {platform.release()} ({platform.machine()})"
+    try:
+        from microscope_control.hardware.mm_info import current as _mm_current
+
+        versions.update(_mm_current())
+    except ImportError:
+        pass  # microscope_control not installed: no Micro-Manager details to add
     return versions
 
 
