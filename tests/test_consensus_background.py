@@ -3,6 +3,7 @@
 import logging
 
 import numpy as np
+import pytest
 import tifffile
 
 from microscope_command_server.acquisition.consensus_background import (
@@ -145,3 +146,44 @@ def test_no_spacing_means_one_field_of_view(tmp_path):
     )
     assert result["consensus"]["spacing_um"] == 450.0
     assert (1450.0, 2000.0) in result["consensus"]["positions_um"]
+
+
+def test_a_consensus_background_does_not_invent_a_pixel_size(tmp_path):
+    # The collected images here record no pixel size; the consensus image used to say 1.0 um.
+    stage = FakeStage()
+    collect_consensus_background(
+        5, 500, str(tmp_path), stage, _collector(stage), logging.getLogger("t")
+    )
+    with tifffile.TiffFile(str(tmp_path / "90.0.tif")) as tif:
+        xml = tif.ome_metadata or ""
+    assert "PhysicalSizeX" not in xml and "PhysicalSizeY" not in xml, xml[:400]
+
+
+def test_a_consensus_background_keeps_a_recorded_pixel_size(tmp_path):
+    from microscope_command_server.acquisition import consensus_background as cb
+    from microscope_imageprocessing.io.writer import ome_tiff_writer
+
+    path = tmp_path / "ref.tif"
+    ome_tiff_writer(filename=str(path), pixel_size_um=0.325, data=np.zeros((8, 8), np.uint16))
+    assert cb._pixel_size(path) == pytest.approx(0.325, rel=1e-4)  # TIFF stores a rational
+    plain = tmp_path / "plain.tif"
+    tifffile.imwrite(str(plain), np.zeros((8, 8), np.uint16))
+    assert cb._pixel_size(plain) is None
+
+
+def test_the_consensus_image_carries_the_collected_images_pixel_size(tmp_path):
+    from microscope_command_server.acquisition import consensus_background as cb
+    from microscope_imageprocessing.io.writer import ome_tiff_writer
+
+    stage = FakeStage()
+
+    def collect(folder):
+        rng = np.random.default_rng(int(stage.x) + int(stage.y))
+        image = (3000 + rng.normal(0, 5, (32, 32))).astype(np.uint16)
+        ome_tiff_writer(filename=f"{folder}/0.0.tif", pixel_size_um=0.325, data=image)
+        return {"final_exposures": {0.0: 50.0}, "resolved_profile": "bf_20x"}
+
+    collect_consensus_background(5, 500, str(tmp_path), stage, collect, logging.getLogger("t"))
+    assert cb._pixel_size(tmp_path / "0.0.tif") == pytest.approx(
+        0.325, rel=1e-4
+    )  # TIFF stores a rational

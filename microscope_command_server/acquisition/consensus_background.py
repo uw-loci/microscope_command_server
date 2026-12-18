@@ -228,6 +228,12 @@ def _write_consensus(folders: List[Path], results: List[Dict], output: Path, log
         image = consensus_background(chosen).image if len(chosen) >= 2 else frames[-1]
         if pixel_size is None:
             pixel_size = _pixel_size(ref_folder / rel)
+            if pixel_size is None:
+                logger.warning(
+                    "Consensus background: %s records no pixel size; the consensus images "
+                    "are written without one",
+                    ref_folder / rel,
+                )
         ome_tiff_writer(filename=str(target), pixel_size_um=pixel_size, data=image)
     for p in ref_folder.rglob("*"):
         if p.is_file() and p.suffix.lower() != ".tif":
@@ -264,14 +270,28 @@ def _exposure_for(rel: Path, exposures: Dict) -> Optional[float]:
     return None
 
 
-def _pixel_size(path: Path) -> float:
-    """The pixel size recorded in a background image written by ome_tiff_writer, else 1.0."""
+def _pixel_size(path: Path) -> Optional[float]:
+    """The pixel size, in micrometers, a background image records, else None.
+
+    Reads what ome_tiff_writer writes (XResolution in pixels per centimeter), or an OME-XML
+    PhysicalSizeX when the file has one.
+    """
     try:
         with tifffile.TiffFile(str(path)) as tf:
             ome = tf.ome_metadata or ""
+            tags = tf.pages[0].tags
+            resolution = tags.get("XResolution")
+            unit = tags.get("ResolutionUnit")
+            per_cm = None
+            if resolution is not None and unit is not None and int(unit.value) == 3:
+                numerator, denominator = resolution.value
+                if numerator > 0 and denominator > 0:
+                    per_cm = numerator / denominator
         marker = 'PhysicalSizeX="'
         if marker in ome:
             return float(ome.split(marker, 1)[1].split('"', 1)[0])
+        if per_cm:
+            return 1e4 / per_cm
     except Exception:  # noqa: BLE001 -- a missing size only affects the metadata
-        pass
-    return 1.0
+        return None
+    return None
