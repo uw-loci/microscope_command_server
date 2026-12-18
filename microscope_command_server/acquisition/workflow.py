@@ -11116,15 +11116,29 @@ def _collect_channel_backgrounds(
                 else:
                     ch_entry[k] = v
 
+        exposure_ms = ch_entry.get("exposure_ms")
+        if (
+            isinstance(exposure_ms, bool)
+            or not isinstance(exposure_ms, (int, float))
+            or exposure_ms <= 0
+        ):
+            logger.error(
+                "Channel background: channel '%s' has no exposure_ms (got %r) in modality '%s' "
+                "or profile '%s'; no background collected for it. Set its exposure_ms and "
+                "collect again.",
+                channel_id,
+                exposure_ms,
+                modality_name,
+                profile_key,
+            )
+            continue
+
         try:
             apply_channel_hardware_state(hardware, ch_entry, logger)
         except Exception as e:
             logger.error("Channel background: failed to apply state for '%s': %s", channel_id, e)
             continue
 
-        exposure_ms = ch_entry.get("exposure_ms")
-        if not isinstance(exposure_ms, (int, float)) or exposure_ms <= 0:
-            exposure_ms = 100.0
         try:
             hardware.set_exposure(float(exposure_ms))
         except Exception as e:
