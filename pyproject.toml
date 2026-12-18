@@ -24,7 +24,7 @@ dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
     "black>=23.7.0",
-    "ruff>=0.1.0",
+    "ruff>=0.6.0",
 ]
 
 [project.urls]
@@ -48,23 +48,26 @@ build-backend = "hatchling.build"
 # Package files are in microscope_command_server/ subdirectory
 packages = ["microscope_command_server"]
 
-[tool.ruff]
-line-length = 100
-extend-select = ["C4", "NPY", "PD", "SIM"]
-ignore = ["E501"]
-
+# ---- Lint and test settings ----
+# This block is the same in the five lab Python packages (microscope_command_server,
+# microscope_control, microscope_imageprocessing, ppm_library, polscope_library).
+# Change all five together.
 [tool.black]
 line-length = 100
 target-version = ["py310"]
 
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# Listed in full, so a new ruff release cannot turn a rule on by itself.
+select = ["E4", "E7", "E9", "F", "W", "C4", "NPY", "PD", "SIM"]
+ignore = ["E501"]
+
 [tool.pytest.ini_options]
+# No coverage options here: a plain `pytest` is what the pre-push hook and CI run.
+# For coverage: pytest --cov=<package> --cov-report=term-missing
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = [
-    "--verbose",
-    "--cov=microscope_command_server",
-    "--cov-report=term-missing",
-    "--cov-report=html",
-]
+# ---- end of the shared block ----
