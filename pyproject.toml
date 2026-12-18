@@ -70,4 +70,8 @@ ignore = ["E501"]
 # For coverage: pytest --cov=<package> --cov-report=term-missing
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+# CI runs every test. The pre-push hook leaves out the slow ones (-m "not slow").
+markers = [
+    "slow: several seconds of computation that cannot be shortened; not run by the pre-push hook",
+]
 # ---- end of the shared block ----

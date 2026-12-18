@@ -307,6 +307,7 @@ def test_a_shifted_tile_order_is_caught_under_the_acquire_stage(tmp_path, monkey
     assert "first difference: [stage 13 ACQUIRE] hardware_call_args" in report.text()
 
 
+@pytest.mark.slow
 def test_a_fresh_recording_of_the_same_session_matches_the_checked_in_trace(tmp_path):
     """The recorder is deterministic for this session and the checked-in trace is current."""
     trace_dir = run_session(
@@ -339,6 +340,6 @@ def test_replay_reports_a_run_that_ends_in_another_state(tmp_path, monkeypatch):
         return []
 
     monkeypatch.setattr(workflow.TileConfigUtils, "read_tile_config", staticmethod(no_tiles))
-    report = replay_trace(CHECKED_IN_TRACE, output_dir=tmp_path / "replay", stage_timeout_s=20.0)
+    report = replay_trace(CHECKED_IN_TRACE, output_dir=tmp_path / "replay", stage_timeout_s=3.0)
     states = [d for d in report.differences if d.kind == KIND_REPLY_VALUE and d.field == "state"]
     assert states and states[0].command == "STATUS" and "FAILED" in str(states[0].actual)

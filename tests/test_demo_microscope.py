@@ -229,6 +229,7 @@ class TestCamera:
         assert bright.mean() > 225
         assert dark.mean() < bright.mean() - 30
 
+    @pytest.mark.slow
     def test_focus_sweep_peaks_at_the_slides_focal_surface(self, hardware, core):
         from microscope_control.hardware.base import Position
 
@@ -373,6 +374,7 @@ class TestAutofocusValidationCancel:
 
         return should_abort, calls
 
+    @pytest.mark.slow
     def test_uninterrupted_validation_completes(self, hardware, core, tmp_path):
         self._focus_at(core, 4.0)
         result = self._run(hardware, tmp_path, lambda: False)
@@ -428,11 +430,13 @@ class TestFarFromFocus:
         kw.setdefault("score_metric", AutofocusUtils.autofocus_profile_brenner_gradient)
         return hardware.autofocus(n_steps=21, search_range=100.0, move_stage_to_estimate=True, **kw)
 
+    @pytest.mark.slow
     def test_without_edge_retries_the_window_cannot_reach_focus(self, hardware, core):
         self._at(core, self.START)
         result = self._af(hardware, edge_retries=0)
         assert isinstance(result, dict) and result["success"] is False
 
+    @pytest.mark.slow
     def test_edge_retries_follow_the_trend_to_focus(self, hardware, core):
         # The per-tile standard AF did not pass edge_retries before 2026-10-17.
         self._at(core, self.START)
@@ -440,6 +444,7 @@ class TestFarFromFocus:
         assert isinstance(result, float)
         assert result == pytest.approx(self.TRUTH, abs=3.0)
 
+    @pytest.mark.slow
     def test_a_flat_primary_metric_follows_the_p98_p2_trend(self, hardware, core):
         # A constant primary score models slide 4's "score range too small": only the
         # p98_p2 values from the same frames know which way focus lies.
@@ -478,6 +483,7 @@ class TestSkipFallback:
                 "original_z": -285.8,
             }
 
+    @pytest.mark.slow
     def test_max_retries_zero_still_makes_one_attempt(self, hardware, core):
         from microscope_command_server.acquisition.workflow import autofocus_with_manual_fallback
         from microscope_control.autofocus.core import AutofocusUtils
@@ -764,6 +770,7 @@ class TestLcPolScope:
         for da, db in ((0.005, 0), (-0.005, 0), (0, 0.005), (0, -0.005)):
             assert mean_at(0.2475 + da, 0.5137 + db) > at
 
+    @pytest.mark.slow
     def test_states_reconstruct_to_the_planted_birefringence(self, mm_hardware, core):
         polscope = pytest.importorskip("polscope_library")
         mm_hardware.apply_mode_setup("lcpolscope_10x")
@@ -838,6 +845,7 @@ class TestLcPolScope:
 
 
 class TestLcCalibrationOnTheDemo:
+    @pytest.mark.slow
     def test_calibration_after_a_fluorescence_profile_finds_the_shipped_palette(
         self, mm_hardware, core, tmp_path
     ):
@@ -867,6 +875,7 @@ class TestLcCalibrationOnTheDemo:
 
 
 class TestChannelBackgroundsOnTheDemo:
+    @pytest.mark.slow
     def test_lc_backgrounds_are_collected_without_a_wb_mode(self, mm_hardware, core, tmp_path):
         """The client sends no --wb-mode for a per-channel collection; it was refused
         before the channel branch ran, so no LC-PolScope or fluorescence background was
@@ -905,6 +914,7 @@ class TestChannelBackgroundsOnTheDemo:
         )
         assert result is not None
 
+    @pytest.mark.slow
     def test_a_background_taken_on_tissue_is_called_out(self, mm_hardware, core, tmp_path, caplog):
         import json
 
@@ -956,6 +966,7 @@ class TestGetCapBitDepth:
         assert _significant_bits(mm_hardware) == 12, "12 bits in a 16-bit buffer"
 
 
+@pytest.mark.slow
 def test_overview_covers_the_slide_in_stage_coordinates():
     """The Stage Map overview: one pixel per pixel_size_um, columns along +X from -half_x."""
     from microscope_command_server.demo.virtual_microscope import VirtualSlide
