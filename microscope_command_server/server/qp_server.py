@@ -562,7 +562,7 @@ def handle_client(conn, addr):
     the global dicts (will migrate to ClientState in a future pass).
     """
     global server_configured, active_connection_addr, active_connection_config_path, startup_settings
-    from microscope_command_server.server.handlers import COMMAND_HANDLERS
+    from microscope_command_server.server.handlers import COMMAND_HANDLERS, refuse_stage_move
     from microscope_command_server.server.client_state import ClientState
 
     logger.info(f">>> New client connected from {addr}")
@@ -662,6 +662,10 @@ def handle_client(conn, addr):
             handler = COMMAND_HANDLERS.get(data)
             if handler is None:
                 logger.warning(f"Unknown command from {addr}: {data}")
+                continue
+
+            # A stage-moving command is refused while any acquisition is running.
+            if refuse_stage_move(conn, data, acquisition_states, addr):
                 continue
 
             # Update kwargs with current mutable state before each dispatch

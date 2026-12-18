@@ -76,3 +76,117 @@ def test_streaming_focus_asks_before_it_touches_the_stage():
     # And a refusal returns rather than falling through into the scan.
     refusal = body[guard_at : guard_at + 500]
     assert "return" in refusal
+
+
+# ---- every stage-moving command is refused at dispatch, before its handler runs ----
+
+
+class FakeConn:
+    def __init__(self, incoming=b""):
+        self.incoming = incoming
+        self.sent = b""
+
+    def recv(self, n):
+        chunk, self.incoming = self.incoming[:n], self.incoming[n:]
+        return chunk
+
+    def sendall(self, data):
+        self.sent += data
+
+    def settimeout(self, value):
+        pass
+
+
+def _command_bytes(name):
+    from microscope_command_server.server.protocol import ExtendedCommand
+
+    return getattr(ExtendedCommand, name)
+
+
+def test_every_command_is_classified_as_moving_the_stage_or_not():
+    """A new command must be put in one list or the other; it cannot be forgotten."""
+    from microscope_command_server.server import handlers
+    from microscope_command_server.server.handlers import busy
+
+    names = {handlers.COMMAND_NAMES[cmd] for cmd in handlers.COMMAND_HANDLERS}
+    moving = set(busy.STAGE_MOVING_COMMANDS)
+    allowed = set(busy.ALLOWED_WHILE_ACQUIRING)
+    assert not moving & allowed
+    assert names - moving - allowed == set(), "unclassified commands"
+    assert (moving | allowed) - names == set(), "names that are not commands"
+
+
+def test_the_stage_moving_handlers_named_in_the_review_are_all_listed():
+    from microscope_command_server.server.handlers import busy
+
+    for name in (
+        "PROBEZ",
+        "PRBSAFZ",
+        "FINDTISS",
+        "ZSTACK",
+        "TLAPSE",
+        "BGACQUIRE",
+        "TESTAF",
+        "TESTADAF",
+        "TESTAFV",
+        "AFBENCH",
+        "RPDSCAN",
+        "POLCAL",
+        "PPMSENS",
+        "PPMBIREF",
+        "WBPPM",
+        "WBCALIBR",
+        "WBSIMPLE",
+    ):
+        assert name in busy.STAGE_MOVING_COMMANDS, name
+
+
+def test_a_stage_moving_command_is_refused_and_its_message_swallowed():
+    from microscope_command_server.server.handlers import busy
+    from microscope_command_server.server.protocol import END_MARKER
+
+    conn = FakeConn(("--output D:/x --z-start 0" + END_MARKER).encode())
+    refused = busy.refuse_stage_move(conn, _command_bytes("ZSTACK"), {MAIN: State.RUNNING}, AUX)
+    assert refused is True
+    assert conn.sent.startswith(b"FAILED:busy")
+    assert b"25460" in conn.sent
+    assert conn.incoming == b"", "the refused message must not be left for the dispatch loop"
+
+
+def test_probez_has_no_message_and_keeps_its_own_failure_reply():
+    from microscope_command_server.server.handlers import busy
+
+    following = b"getxy___"
+    conn = FakeConn(following)
+    assert busy.refuse_stage_move(conn, _command_bytes("PROBEZ"), {MAIN: "RUNNING"}, AUX)
+    assert conn.sent == b"PROBEZFL"
+    assert conn.incoming == following
+
+
+def test_nothing_is_refused_when_no_acquisition_runs():
+    from microscope_command_server.server.handlers import busy
+
+    conn = FakeConn(b"--output D:/x")
+    assert (
+        busy.refuse_stage_move(conn, _command_bytes("ZSTACK"), {MAIN: State.COMPLETED}, AUX)
+        is False
+    )
+    assert conn.sent == b"" and conn.incoming == b"--output D:/x"
+
+
+def test_operator_moves_and_status_are_never_refused():
+    """A manual-focus prompt needs MOVE and MOVEZ while the acquisition is parked."""
+    from microscope_command_server.server.handlers import busy
+
+    for name in ("MOVE", "MOVEZ", "MOVEXYZ", "STATUS", "CANCEL", "ACKMF", "GETFRAME"):
+        conn = FakeConn(b"payload")
+        assert (
+            busy.refuse_stage_move(conn, _command_bytes(name), {MAIN: State.RUNNING}, MAIN) is False
+        )
+        assert conn.sent == b""
+
+
+def test_the_dispatch_loop_asks_before_calling_the_handler():
+    src = (HANDLER_SRC.parents[1] / "qp_server.py").read_text()
+    loop = src[src.index("handler = COMMAND_HANDLERS.get(data)") :]
+    assert loop.index("refuse_stage_move(") < loop.index("result = handler(")
