@@ -1875,10 +1875,37 @@ autofocus tests and benchmark (`TESTAF`, `TESTADAF`, `TESTAFV`, `AFBENCH`), the 
 (`PROBEZ`, `PRBSAFZ`), tissue search (`FINDTISS`), rapid scan (`RPDSCAN`), background
 collection (`BGACQUIRE`), Z-stacks (`ZSTACK`), time-lapses (`TLAPSE`), the white balance and
 polarizer calibrations (`WBCALIBR`, `WBSIMPLE`, `WBPPM`, `POLCAL`) and the PPM sensitivity and
-birefringence tests (`PPMSENS`, `PPMBIREF`). The reply is `FAILED:busy: an acquisition is running
+birefringence tests (`PPMSENS`, `PPMBIREF`), and the objective change (`OBJSWAP`). The reply is `FAILED:busy: an acquisition is running
 for <addr>; refusing to <what> under it`, and the message that follows is discarded. `PROBEZ` has
 no message and replies `PROBEZFL`. The operator's manual moves (`MOVE`, `MOVEZ`, `MOVEXYZ`,
 `MOVER`) and the status and cancel commands are not refused.
+
+### Changing the objective (`OBJSWAP`)
+
+`OBJSWAP` changes the objective on a motorized turret. The message is
+`--objective <id> [--pause-for-medium] [--medium-confirmed]` followed by `ENDOFSTR`. The server
+retracts Z to `stage.focus.objective_change_z_um` (only when Z is not already further retracted),
+turns the turret (`obj_slider`) to the objective's `turret_label`, reads the turret back, then
+moves Z by the objectives' `focus_offset_um` or leaves it retracted. The config keys and how to
+measure them are in `microscope_configurations/LLM_CONFIG_GUIDE.md`, "Motorized objective
+change". Replies:
+
+- `SUCCESS:<json>`: changed, or already in place. The JSON has `status`, `objective_id`,
+  `previous_objective_id`, `from_immersion`, `to_immersion`, `z_um`, `z_before_um`, `retracted`
+  and `message`.
+- `MEDIUM:<json>`: the immersion changes (air, water, oil) and `--pause-for-medium` was sent. Z
+  is retracted and the turret has not turned. Send the command again with `--medium-confirmed`
+  once the medium is added or cleaned; Z returns from the position before the first call.
+- `FAILED:refused: <message>`: nothing moved. A config value is missing or invalid (the message
+  names it), the objective is unknown, the server is not configured, or the immersion changes and
+  `--pause-for-medium` was not sent (a script cannot change immersion).
+- `FAILED:moved: <message>`: something moved and then failed. The message says whether Z is
+  retracted and what the turret reads. The focus device is restored, and a failed return move
+  goes back to the retract Z.
+- `FAILED:busy: ...`: an acquisition is running.
+
+After a change, `objective_in_use` in the server's settings names the new objective. A `RECONFG`
+reloads the YAML and clears it.
 
 ### Live is stopped for the scan and restarted after it
 

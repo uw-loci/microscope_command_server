@@ -64,6 +64,7 @@ STAGE_MOVING_COMMANDS = {
     "POLCAL": "calibrate the polarizer",
     "PPMSENS": "run the PPM sensitivity test",
     "PPMBIREF": "run the PPM birefringence test",
+    "OBJSWAP": "change the objective",
 }
 
 # Every other command, listed so that a new one has to be put in one set or the other

@@ -38,6 +38,15 @@ jobs:
         run: |
           black --check .
 
+      # After the formatting check, so black does not read the configs repo's scripts.
+      - name: Checkout microscope configurations (tests load config_OWS3.yml)
+        uses: actions/checkout@v4
+        with:
+          repository: uw-loci/microscope_configurations
+          path: _configs
+
       - name: Run tests
+        env:
+          QPSC_CONFIGS_DIR: ${{ github.workspace }}/_configs
         run: |
           pytest

@@ -85,6 +85,7 @@ from microscope_command_server.server.handlers.calibration import (
     handle_noischar,
 )
 from microscope_command_server.server.handlers.presets import handle_mmpreset
+from microscope_command_server.server.handlers.objective import handle_objswap
 from microscope_command_server.server.handlers.hwstat import handle_hwstat
 from microscope_command_server.server.handlers.dark_frame import handle_darkfrm
 from microscope_command_server.server.handlers.acquisition import (
@@ -190,6 +191,7 @@ COMMAND_HANDLERS = {
     ExtendedCommand.LCREADY: handle_lcready,
     ExtendedCommand.LCSIGNAL: handle_lcsignal,
     ExtendedCommand.MMPRESET: handle_mmpreset,
+    ExtendedCommand.OBJSWAP: handle_objswap,
     ExtendedCommand.HWSTAT: handle_hwstat,
     ExtendedCommand.DARKFRM: handle_darkfrm,
     ExtendedCommand.GETNOISE: handle_getnoise,

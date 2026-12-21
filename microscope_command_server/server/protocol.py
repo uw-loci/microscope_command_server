@@ -224,6 +224,11 @@ class ExtendedCommand:
     # Core that cannot answer) and the two floats are 0.
     GETPROPL = b"getpropl"
     APPLYPR = b"applypr_"  # Apply acquisition profile (calls apply_mode_setup)
+    # Change the objective on a motorized turret: retract Z, turn the turret, return Z by
+    # the focus offsets or stay retracted. Text message --objective <id>
+    # [--pause-for-medium] [--medium-confirmed] ENDOFSTR; replies SUCCESS:<json>,
+    # MEDIUM:<json> or FAILED:<refused|moved|busy>: <message>. See handlers/objective.py.
+    OBJSWAP = b"objswap_"
     # Apply a single channel from a profile's channel library: cube + light
     # source switch + per-channel intensity property write + exposure. Used
     # by Live Viewer's per-channel preview radios. Empty channel id deactivates
