@@ -1905,7 +1905,12 @@ change". Replies:
 - `FAILED:busy: ...`: an acquisition is running.
 
 After a change, `objective_in_use` in the server's settings names the new objective. A `RECONFG`
-reloads the YAML and clears it.
+reloads the YAML and clears it. `STRMAFZ` uses it when it has to infer the objective from the camera
+pixel size and two or more objectives share that pixel size (for example a water and an oil 40x).
+If `objective_in_use` is not set, or does not name one of those objectives, the objective is left
+unknown and the log says so (`STREAM_AF:pixel size ... fits several objectives`); the scan then
+uses the first row of `autofocus_<scope>.yml`, which may be another objective's. Passing
+`--objective` with the command avoids this.
 
 ### Live is stopped for the scan and restarted after it
 
