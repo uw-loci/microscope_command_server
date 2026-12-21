@@ -1129,7 +1129,8 @@ def _resolve_objective(
     """Pick an objective id for this streaming AF run.
 
     Returns (objective_id, source_string). source_string is one of
-    'client', 'pixel-match', 'fallback', or 'unknown', for logging.
+    'client', 'pixel-match', 'pixel-match+objective-change' (several objectives fit the
+    pixel size and the last objective change named one of them), or 'unknown'.
     """
     if client_objective:
         return client_objective, "client"
@@ -1141,6 +1142,7 @@ def _resolve_objective(
         current_px = None
 
     if current_px and current_px > 0 and settings:
+        matches = []
         try:
             hardware_objectives = settings.get("hardware", {}).get("objectives", [])
             for obj in hardware_objectives:
@@ -1148,21 +1150,27 @@ def _resolve_objective(
                 if not obj_id:
                     continue
                 px_dict = obj.get("pixel_size_xy_um") or {}
-                if isinstance(px_dict, dict):
-                    for _, px_val in px_dict.items():
-                        try:
-                            if abs(float(px_val) - current_px) <= pixel_tol:
-                                return obj_id, "pixel-match"
-                        except Exception:
-                            continue
-                else:
+                values = px_dict.values() if isinstance(px_dict, dict) else [px_dict]
+                for px_val in values:
                     try:
-                        if abs(float(px_dict) - current_px) <= pixel_tol:
-                            return obj_id, "pixel-match"
+                        if abs(float(px_val) - current_px) <= pixel_tol:
+                            matches.append(obj_id)
+                            break
                     except Exception:
                         continue
         except Exception as e:
             logger.debug("Objective pixel-match scan failed: %s", e)
+        if len(matches) == 1:
+            return matches[0], "pixel-match"
+        in_use = settings.get("objective_in_use")
+        if len(matches) > 1 and in_use in matches:
+            return in_use, "pixel-match+objective-change"
+        if len(matches) > 1:
+            logger.warning(
+                "STREAM_AF:pixel size %s um fits several objectives (%s); objective not known",
+                current_px,
+                ", ".join(matches),
+            )
 
     return None, "unknown"
 
