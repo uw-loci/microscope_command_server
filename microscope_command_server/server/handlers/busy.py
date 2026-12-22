@@ -11,8 +11,10 @@ hardware imports so it can be tested anywhere.
 """
 
 import contextlib
+import json
 import logging
 import socket
+import struct
 from typing import Any, Mapping, Optional
 
 from microscope_command_server.server.protocol import END_MARKER, ExtendedCommand
@@ -65,12 +67,22 @@ STAGE_MOVING_COMMANDS = {
     "PPMSENS": "run the PPM sensitivity test",
     "PPMBIREF": "run the PPM birefringence test",
     "OBJSWAP": "change the objective",
+    # These use the camera, the liquid crystals or the alignment, not the stage: under an
+    # acquisition they would change the exposure, the LC state or Live behind its back.
+    "SNAP": "take a snapshot",
+    "SBCALIB": "run the sunburst calibration",
+    "LCCALIB": "run the LC calibration",
+    "LCSWEEP": "run the LC voltage sweep",
+    "LCSIGNAL": "measure the LC states",
+    "SIFTAL": "run the SIFT alignment",
+    "SIFTIM": "run the SIFT image match",
 }
 
 # Every other command, listed so that a new one has to be put in one set or the other
 # (tests/test_busy_guard.py). MOVE, MOVEZ, MOVEXYZ and MOVER are the operator's own moves,
-# needed at a manual-focus prompt; ACQUIRE has its own admission check and STRMAFZ its own
-# guard, because their replies differ.
+# needed at a manual-focus prompt, as are the Live frame commands (GETFRAME, CORRECTFRAME,
+# SETLIVE, STRTSEQ, STOPSEQ) the Live Viewer shows it with; ACQUIRE has its own admission
+# check and STRMAFZ its own guard, because their replies differ.
 ALLOWED_WHILE_ACQUIRING = frozenset(
     {
         "GETXY",
@@ -102,7 +114,6 @@ ALLOWED_WHILE_ACQUIRING = frozenset(
         "CORRECTFRAME",
         "STRTSEQ",
         "STOPSEQ",
-        "SNAP",
         "STATUS",
         "PROGRESS",
         "CANCEL",
@@ -115,11 +126,7 @@ ALLOWED_WHILE_ACQUIRING = frozenset(
         "REQFINSH",
         "REQSAT",
         "ACKSAT",
-        "SBCALIB",
-        "LCCALIB",
-        "LCSWEEP",
         "LCREADY",
-        "LCSIGNAL",
         "MMPRESET",
         "HWSTAT",
         "DARKFRM",
@@ -137,8 +144,6 @@ ALLOWED_WHILE_ACQUIRING = frozenset(
         "RECONFG",
         "DISCONNECT",
         "SHUTDOWN",
-        "SIFTAL",
-        "SIFTIM",
         "FLATFIT",
         "FLATPOLL",
         "GETLOG",
@@ -150,6 +155,10 @@ ALLOWED_WHILE_ACQUIRING = frozenset(
 
 # Commands sent with no message after the 8-byte header, and their own refusal bytes.
 _NO_MESSAGE_REPLIES = {"PROBEZ": b"PROBEZFL"}
+
+# Commands with a fixed-length payload and a length-prefixed JSON reply whose error is a field:
+# command name -> payload bytes to read off the socket.
+_JSON_REPLY_PAYLOAD_BYTES = {"LCSIGNAL": 48}
 
 COMMAND_NAMES = {
     value: name
@@ -190,6 +199,19 @@ def drain_rejected_message(conn, addr, timeout_s: float = 2.0, max_bytes: int = 
     return swallowed
 
 
+def _read_fixed_payload(conn, n_bytes: int, addr: Any) -> None:
+    """Read a refused command's fixed-length payload off the socket (best effort)."""
+    remaining = n_bytes
+    try:
+        while remaining > 0:
+            chunk = conn.recv(remaining)
+            if not chunk:
+                break
+            remaining -= len(chunk)
+    except OSError as e:
+        logger.debug("Stopped reading the refused payload from %s: %s", addr, e)
+
+
 def refuse_stage_move(conn, command: bytes, acquisition_states, addr: Any) -> bool:
     """Refuse a stage-moving command while an acquisition is running or cancelling.
 
@@ -200,8 +222,9 @@ def refuse_stage_move(conn, command: bytes, acquisition_states, addr: Any) -> bo
         addr: the requesting client's address, for the log.
 
     Returns:
-        True when the command was refused and answered (``FAILED:busy: ...``, or the
-        command's own failure bytes); the caller must not run its handler. False otherwise.
+        True when the command was refused and answered (``FAILED:busy: ...``, the command's
+        own failure bytes, or its JSON error field); the caller must not run its handler.
+        False otherwise.
     """
     name = COMMAND_NAMES.get(command)
     what = STAGE_MOVING_COMMANDS.get(name)
@@ -213,6 +236,10 @@ def refuse_stage_move(conn, command: bytes, acquisition_states, addr: Any) -> bo
     logger.warning("%s from %s refused: an acquisition is running for %s", name, addr, busy_addr)
     if name in _NO_MESSAGE_REPLIES:
         reply = _NO_MESSAGE_REPLIES[name]
+    elif name in _JSON_REPLY_PAYLOAD_BYTES:
+        _read_fixed_payload(conn, _JSON_REPLY_PAYLOAD_BYTES[name], addr)
+        body = json.dumps({"error": busy_reply(busy_addr, what)[len("FAILED:") :]}).encode("utf-8")
+        reply = struct.pack("!I", len(body)) + body
     else:
         drain_rejected_message(conn, addr)
         reply = busy_reply(busy_addr, what).encode()

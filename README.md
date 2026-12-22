@@ -1880,6 +1880,13 @@ for <addr>; refusing to <what> under it`, and the message that follows is discar
 no message and replies `PROBEZFL`. The operator's manual moves (`MOVE`, `MOVEZ`, `MOVEXYZ`,
 `MOVER`) and the status and cancel commands are not refused.
 
+Seven commands that use the camera, the liquid crystals or the alignment are refused the same
+way, because under an acquisition they would change the exposure, the LC state or Live behind
+its back: `SNAP`, `SBCALIB`, `LCCALIB`, `LCSWEEP`, `SIFTAL`, `SIFTIM` and `LCSIGNAL` (whose
+refusal is the `error` field of its usual JSON reply). What a manual-focus prompt needs stays
+allowed: the Live frame commands (`GETFRAME`, `CORRECTFRAME`, `SETLIVE`, `STRTSEQ`, `STOPSEQ`)
+and the `LCREADY` read.
+
 ### Changing the objective (`OBJSWAP`)
 
 `OBJSWAP` changes the objective on a motorized turret. The message is

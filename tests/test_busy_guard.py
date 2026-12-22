@@ -190,3 +190,42 @@ def test_the_dispatch_loop_asks_before_calling_the_handler():
     src = (HANDLER_SRC.parents[1] / "qp_server.py").read_text()
     loop = src[src.index("handler = COMMAND_HANDLERS.get(data)") :]
     assert loop.index("refuse_stage_move(") < loop.index("result = handler(")
+
+
+# ---- commands that use the camera, the liquid crystals or the alignment under an acquisition ----
+
+
+def test_camera_and_calibration_commands_are_refused_too():
+    from microscope_command_server.server.handlers import busy
+    from microscope_command_server.server.protocol import END_MARKER
+
+    for name in ("SNAP", "SBCALIB", "LCCALIB", "LCSWEEP", "SIFTAL", "SIFTIM"):
+        conn = FakeConn(("--output D:/x" + END_MARKER).encode())
+        assert busy.refuse_stage_move(conn, _command_bytes(name), {MAIN: State.RUNNING}, AUX), name
+        assert conn.sent.startswith(b"FAILED:busy"), (name, conn.sent)
+        assert conn.incoming == b"", name
+
+
+def test_lcsignal_is_refused_in_its_own_reply_format():
+    import json
+    import struct
+
+    from microscope_command_server.server.handlers import busy
+
+    conn = FakeConn(b"p" * 32 + struct.pack("!dd", 10.0, 0.5))
+    assert busy.refuse_stage_move(conn, _command_bytes("LCSIGNAL"), {MAIN: State.RUNNING}, AUX)
+    (length,) = struct.unpack("!I", conn.sent[:4])
+    report = json.loads(conn.sent[4 : 4 + length].decode("utf-8"))
+    assert len(conn.sent) == 4 + length
+    assert "busy" in report["error"] and "25460" in report["error"]
+    assert conn.incoming == b"", "the 48-byte payload must be read off the socket"
+
+
+def test_what_a_waiting_acquisition_needs_stays_allowed():
+    """Live frames, the Live switch and the readiness read are used at a manual-focus prompt."""
+    from microscope_command_server.server.handlers import busy
+
+    for name in ("GETFRAME", "CORRECTFRAME", "SETLIVE", "GETLIVE", "STRTSEQ", "STOPSEQ", "LCREADY"):
+        conn = FakeConn(b"payload")
+        assert not busy.refuse_stage_move(conn, _command_bytes(name), {MAIN: State.RUNNING}, MAIN)
+        assert conn.sent == b""
