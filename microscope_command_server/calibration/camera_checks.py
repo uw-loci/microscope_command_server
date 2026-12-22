@@ -204,6 +204,23 @@ def update_saturation_reference(hardware, settings, log=None) -> Optional[int]:
             near if near is not None else "not set",
             autofocus if autofocus is not None else "not set",
         )
+        missing = []
+        if bits is None:
+            missing.append("the camera's bit depth (it reported none)")
+        missing += [
+            f"saturation.{key} in the microscope configuration"
+            for key, value in (
+                ("near_full_scale_fraction", near),
+                ("autofocus_channel_fraction", autofocus),
+            )
+            if value is None
+        ]
+        if missing:
+            log.warning(
+                "Saturation checks that need %s will be skipped: not known. Acquisition is "
+                "not affected; saturated images will not be warned about.",
+                " and ".join(missing),
+            )
     return bits
 
 

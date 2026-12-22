@@ -134,3 +134,33 @@ def test_underexposure_uses_the_camera_bits_not_the_pixel_values():
 
 def test_underexposure_is_not_claimed_when_the_bits_are_unknown():
     assert workflow._stats_underexposed({"p99_gray": 5.0}, "ppm_20x") is False
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_a_missing_saturation_block_is_warned_about_when_the_configuration_loads(caplog):
+    # A rig that updated the server but not its configuration must see this at CONFIG,
+    # not only when the first check is skipped.
+    with caplog.at_level(logging.INFO):
+        camera_checks.update_saturation_reference(hardware(), {}, logging.getLogger("t"))
+    lines = [w for w in _warnings(caplog) if "will be skipped" in w]
+    assert len(lines) == 1, _warnings(caplog)
+    assert "saturation.near_full_scale_fraction" in lines[0]
+    assert "saturation.autofocus_channel_fraction" in lines[0]
+
+
+def test_an_unknown_bit_depth_is_warned_about_when_the_configuration_loads(caplog):
+    with caplog.at_level(logging.INFO):
+        camera_checks.update_saturation_reference(
+            hardware(None, None), SETTINGS, logging.getLogger("t")
+        )
+    lines = [w for w in _warnings(caplog) if "will be skipped" in w]
+    assert len(lines) == 1 and "bit depth" in lines[0], _warnings(caplog)
+
+
+def test_a_complete_reference_warns_about_nothing(caplog):
+    with caplog.at_level(logging.INFO):
+        camera_checks.update_saturation_reference(hardware(), SETTINGS, logging.getLogger("t"))
+    assert _warnings(caplog) == []
