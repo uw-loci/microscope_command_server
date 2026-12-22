@@ -1292,11 +1292,19 @@ def handle_polcal(conn, client, hardware, settings, **kwargs):
         conn.sendall(f"FAILED:{error_msg}".encode())
         return
 
+    if "exposure_ms" not in params:
+        error_msg = (
+            "Missing --exposure: the polarizer calibration needs the exposure, in ms, chosen "
+            "in QPSC; the server does not pick one"
+        )
+        logger.error(error_msg)
+        conn.sendall(f"FAILED:{error_msg}".encode())
+        return
+
     # Set defaults for optional parameters
     params.setdefault("start_angle", 0.0)
     params.setdefault("end_angle", 360.0)
     params.setdefault("step_size", 5.0)
-    params.setdefault("exposure_ms", 10.0)
 
     # Send immediate acknowledgment to prevent client timeout
     try:

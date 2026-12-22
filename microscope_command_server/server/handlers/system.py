@@ -593,14 +593,16 @@ def handle_siftal(conn, client, hardware, settings, **kwargs):
         # is right for an arbitrary pair of images, so refuse instead.
         micro_px = params.get("micro_px")
         wsi_px = params.get("wsi_px")
-        if micro_px is None or wsi_px is None:
+        min_px = params.get("min_px")
+        if micro_px is None or wsi_px is None or min_px is None:
             missing = ", ".join(
-                n for n, v in (("--micro-px", micro_px), ("--wsi-px", wsi_px)) if v is None
+                n
+                for n, v in (("--micro-px", micro_px), ("--wsi-px", wsi_px), ("--min-px", min_px))
+                if v is None
             )
             logger.error("SIFTAL missing required pixel size(s): %s", missing)
             conn.sendall(f"FAILED:Missing required pixel size argument(s): {missing}".encode())
             return
-        min_px = params.get("min_px", 1.0)
         flip_x = params.get("flip_x", False)
         flip_y = params.get("flip_y", False)
         ratio_threshold = params.get("ratio_threshold", 0.7)
@@ -794,16 +796,20 @@ def handle_siftim(conn, client, hardware, settings, **kwargs):
         # wrong pair produces a confident wrong affine rather than an error.
         pixel_size_a = params.get("pixel_size_a")
         pixel_size_b = params.get("pixel_size_b")
-        if pixel_size_a is None or pixel_size_b is None:
+        min_px = params.get("min_px")
+        if pixel_size_a is None or pixel_size_b is None or min_px is None:
             missing = ", ".join(
                 n
-                for n, v in (("--pixel-size-a", pixel_size_a), ("--pixel-size-b", pixel_size_b))
+                for n, v in (
+                    ("--pixel-size-a", pixel_size_a),
+                    ("--pixel-size-b", pixel_size_b),
+                    ("--min-px", min_px),
+                )
                 if v is None
             )
             logger.error("SIFTIM missing required pixel size(s): %s", missing)
             conn.sendall(f"FAILED:Missing required pixel size argument(s): {missing}".encode())
             return
-        min_px = params.get("min_px", 1.0)
         flip_x = params.get("flip_x", False)
         flip_y = params.get("flip_y", False)
         ratio_threshold = params.get("ratio_threshold", 0.7)
