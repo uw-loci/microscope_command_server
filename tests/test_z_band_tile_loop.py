@@ -30,6 +30,8 @@ REFERENCE = [
 ]
 # Tiles 2 mm apart along X, inside the reference points.
 TILE_XY = [(1000.0 + 2000.0 * i, 5000.0) for i in range(8)]
+# The rest of the region, so the tiles and the reference points are one connected piece.
+REGION_XY = [(450.0 * i, 360.0 * j) for i in range(46) for j in range(29)]
 
 
 def _fail(z, at_bound=None, message="no focus peak"):
@@ -138,7 +140,7 @@ def _ctx(scope, tmp_path, reference=True, hint_z=None, z_stack=False, n_tiles=le
             }
         },
         positions=positions,
-        xy_positions=np.array(TILE_XY[:n_tiles]),
+        xy_positions=np.array(TILE_XY[:n_tiles] + REGION_XY),
     )
     ctx.af_strategy = _Strategy()
     ctx.af_strategy_name = "fake"
@@ -158,8 +160,7 @@ def _ctx(scope, tmp_path, reference=True, hint_z=None, z_stack=False, n_tiles=le
         ctx.z_band_settings = ZBandSettings(
             tissue_height_um=3.0,
             min_prediction_error_um=1.0,
-            plane_min_spread_um=500.0,
-            max_slide_tilt_um_per_mm=6.2,
+            slide_tilt_um_per_mm=3.0,
         )
         if hasattr(wf, "_apply_z_reference"):
             wf._apply_z_reference(ctx)
@@ -361,3 +362,36 @@ def test_without_the_yaml_section_the_band_is_off_and_says_why(tmp_path):
     ctx.z_band_problem = "autofocus YAML has no z_band section"
     wf._apply_z_reference(ctx)
     assert ctx.z_reference is None
+
+
+def test_each_piece_of_tissue_uses_only_its_own_reference_points(tmp_path, caplog):
+    """Separate pieces sit at unrelated heights: a point on one must not bound the other."""
+    ctx = _ctx(FakeScope(), tmp_path, reference=False)
+    near, far = [(0.0, 0.0), (450.0, 0.0)], [(9000.0, 0.0), (9450.0, 0.0)]
+    ctx.xy_positions = np.array(near + far)
+    ctx.params["z_reference"] = [(0.0, 0.0, 150.0), (40000.0, 0.0, 10.0)]
+    ctx.z_band_settings = _ctx(FakeScope(), tmp_path).z_band_settings
+    with caplog.at_level(logging.INFO):
+        wf._apply_z_reference(ctx)
+    assert wf._tile_z_band(ctx, 450.0, 0.0).predicted_z == pytest.approx(150.0)
+    assert wf._tile_z_band(ctx, 9000.0, 0.0) is None
+    assert "1 of 2 point(s) lie outside this region" in caplog.text
+    assert "1 of 2 piece(s) of this region have no reference point" in caplog.text
+
+
+def test_a_region_without_a_point_of_its_own_has_no_band(tmp_path):
+    ctx = _ctx(FakeScope(), tmp_path, reference=False)
+    ctx.xy_positions = np.array([(0.0, 0.0), (450.0, 0.0)])
+    ctx.params["z_reference"] = [(9000.0, 0.0, 10.0)]
+    ctx.z_band_settings = _ctx(FakeScope(), tmp_path).z_band_settings
+    wf._apply_z_reference(ctx)
+    assert ctx.z_reference is None
+
+
+def test_contradictory_reference_points_are_reported(tmp_path, caplog):
+    ctx = _ctx(FakeScope(), tmp_path, reference=False)
+    ctx.params["z_reference"] = [(5000.0, 5000.0, 150.0), (6000.0, 5000.0, 90.0)]
+    ctx.z_band_settings = _ctx(FakeScope(), tmp_path).z_band_settings
+    with caplog.at_level(logging.WARNING):
+        wf._apply_z_reference(ctx)
+    assert "reference points disagree" in caplog.text

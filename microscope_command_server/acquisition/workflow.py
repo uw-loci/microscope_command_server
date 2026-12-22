@@ -7,6 +7,7 @@ microscope hardware, separated from the socket server/transport logic.
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Tuple, Optional, Dict, Any
@@ -34,7 +35,7 @@ from microscope_command_server.acquisition.retract import (
 from microscope_command_server.acquisition.z_reference import (
     ZBand,
     ZBandSettings,
-    ZReference,
+    RegionZReference,
     parse_z_reference,
     stage_z_limits,
 )
@@ -2136,24 +2137,51 @@ def _apply_z_reference(ctx) -> None:
         )
         ctx.z_reference = None
         return
-    ctx.z_reference = ZReference(points, settings)
-    info = ctx.z_reference.describe()
-    ctx.logger.info(
-        "Slide reference focus: %d point(s), predicted by %s%s; insert Z limit %s. Every "
-        "autofocus stays in the band around the prediction.",
-        info["points"],
-        info["model"],
-        f" (fit sigma {info['sigma_um']:.2f} um)" if info["sigma_um"] is not None else "",
-        f"{ctx.z_limit:.2f} um" if ctx.z_limit is not None else "not sent",
-    )
+    fov = ctx.hardware.get_fov()
+    region = RegionZReference(points, ctx.xy_positions, math.hypot(fov[0], fov[1]), settings)
+    if region.unused:
+        ctx.logger.info(
+            "Slide reference focus: %d of %d point(s) lie outside this region and are not used; "
+            "separate pieces of tissue have unrelated focus heights",
+            region.unused,
+            len(points),
+        )
+    if len(region.references) < region.pieces:
+        ctx.logger.warning(
+            "Slide reference focus: %d of %d piece(s) of this region have no reference point, so "
+            "autofocus there has no Z band",
+            region.pieces - len(region.references),
+            region.pieces,
+        )
+    if not region.references:
+        ctx.z_reference = None
+        return
+    ctx.z_reference = region
+    for label, reference in sorted(region.references.items()):
+        ctx.logger.info(
+            "Slide reference focus%s: %s; insert Z limit %s. Every autofocus stays in the band "
+            "around the prediction.",
+            f", piece {label + 1} of {region.pieces}" if region.pieces > 1 else "",
+            reference.describe(),
+            f"{ctx.z_limit:.2f} um" if ctx.z_limit is not None else "not sent",
+        )
+        if reference.points_disagree:
+            ctx.logger.warning(
+                "The reference points disagree by more than a tilted slide explains (scatter "
+                "%.1f um), so the Z band is wide. One of them may be a false focus, or the "
+                "tissue is folded; check the slide's setup points.",
+                reference.scatter_um,
+            )
 
 
 def _tile_z_band(ctx, x: float, y: float) -> Optional[ZBand]:
     """The Z band autofocus may use at ``(x, y)``, or None without a reference."""
-    if not isinstance(getattr(ctx, "z_reference", None), ZReference):
+    region = getattr(ctx, "z_reference", None)
+    reference = region.reference_at(x, y) if isinstance(region, RegionZReference) else None
+    if reference is None:
         return None
     stage_low, stage_high = stage_z_limits(ctx.ppm_settings)
-    band = ctx.z_reference.band_at(
+    band = reference.band_at(
         x,
         y,
         float(ctx.af_search_range or 0.0),
@@ -2194,7 +2222,7 @@ def _clamp_into_band(logger, z: float, band: Optional[ZBand], what: str) -> floa
 def _frame_shift_check_applies(ctx) -> bool:
     """Only a standard 2D tiled acquisition with a reference: never Z-stacks or time-lapse."""
     return (
-        isinstance(getattr(ctx, "z_reference", None), ZReference)
+        isinstance(getattr(ctx, "z_reference", None), RegionZReference)
         and not ctx.z_stack_enabled
         and int(ctx.n_timepoints or 1) <= 1
     )
@@ -2277,18 +2305,17 @@ def _mark_band_fallback(logger, z: float, band: ZBand, reason: str) -> None:
     """Log and trace a tile imaged at the reference prediction instead of a measured focus."""
     logger.warning(
         "  Autofocus found no focus inside the band [%.2f, %.2f] um (%s); imaging at Z %.2f um, "
-        "predicted from the slide's reference points (%s), not a measured focus",
+        "predicted from the slide's reference points, not a measured focus",
         band.low,
         band.high,
         reason,
         z,
-        band.source,
     )
     AF_EVENTS.note(
         "fallback",
         z=z,
         reason=reason,
-        source="reference " + band.source,
+        source="slide reference",
         band_low=band.low,
         band_high=band.high,
     )
@@ -3203,7 +3230,7 @@ class AcquisitionContext:
     # The slide's reference focus points (--z-reference) and the insert's sample-side
     # limit (--z-limit). With a reference every autofocus stays in a band around the Z
     # it predicts; see acquisition/z_reference.py.
-    z_reference: Optional[ZReference] = None
+    z_reference: Optional[RegionZReference] = None
     # The z_band section of autofocus_<scope>.yml, or None with the reason it is missing.
     z_band_settings: Optional[ZBandSettings] = None
     z_band_problem: Optional[str] = None

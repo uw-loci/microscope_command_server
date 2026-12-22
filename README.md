@@ -1816,15 +1816,25 @@ Both are optional. With `--z-reference` every autofocus of the acquisition (pre-
 focus survey, per-tile standard autofocus and drift check) searches only inside a band around
 the Z the points predict at that tile:
 
-- Prediction: a least-squares plane when there are 3 or more points spread at least
-  `plane_min_spread_um` (RMS) across their narrowest direction, else the nearest point's Z.
+- Prediction: a tilted plane, learned separately in each direction. Before any point is
+  measured, the tilt along X and along Y is only known to be of the usual size
+  (`slide_tilt_um_per_mm`). Points far apart fix the tilt along the line between them. Points
+  close together, and any direction the points do not span, leave it unknown. One point, two
+  points, a row of points and a spread of points all go through the same calculation.
 - Half-width: the objective's autofocus search range + 2 x the prediction error +
-  `tissue_height_um`. The plane's error is its residual scatter (at least
-  `min_prediction_error_um`), growing with distance outside the points; the nearest point's
-  error grows by `max_slide_tilt_um_per_mm` per mm of distance.
-- The four values are the `z_band` section of `autofocus_<scope>.yml`, each with a comment
+  `tissue_height_um`. The error grows with distance in every direction the points say little
+  about: with one point it reaches about 36 um at 12 mm for a usual tilt of 3 um/mm.
+- Points that disagree by more than a tilted slide explains (60 um over 1 mm) do not set a
+  steep slope. Their heights are treated as unreliable instead: the prediction stays between
+  them, the band widens to cover the disagreement, and the log warns that one may be a false
+  focus.
+- Separate pieces of tissue sit at unrelated heights, so a point is used only for the connected
+  piece of the region it was measured on (within one field of view of its tiles). A piece
+  without a point has no band; the log says how many points and pieces that affects.
+- The three values are the `z_band` section of `autofocus_<scope>.yml`, each with a comment
   saying where it came from. Without that section, or with a value missing or negative, the
-  band is off for the run and the server logs why.
+  band is off for the run and the server logs why. The log line `Slide reference focus: ...`
+  gives the tilt and how well it is known along and across the points.
 - The band is cut to `stage.limits.z_um` and to `--z-limit` on the sample side
   (`stage.focus.retract_sign`, as for STRMAFZ).
 
@@ -2484,18 +2494,17 @@ every run as `STREAM_AF:channel reduction = ...`.
 **Slide Z band (`z_band`)**
 
 The band that `--z-reference` puts around every autofocus (see "Reference focus band" above)
-takes its four tuning values from one scope-wide section, not from each objective. The values
+takes its three tuning values from one scope-wide section, not from each objective. The values
 below are examples, not recommendations; set them from your own measurements:
 
 ```yaml
 z_band:
   tissue_height_um: 3.0             # allowance for section topography off the reference plane
-  min_prediction_error_um: 1.0      # smallest one-sigma error claimed for a prediction
-  plane_min_spread_um: 500          # RMS spread the reference points need before a plane is fitted
-  max_slide_tilt_um_per_mm: 6.2     # tilt allowed per mm of distance from the nearest point
+  min_prediction_error_um: 1.0      # smallest one-sigma scatter assumed for one reference point
+  slide_tilt_um_per_mm: 3.0         # usual (RMS) slide tilt along each stage axis
 ```
 
-Each value must be a non-negative number. Without the section, or with a value missing or
+Each value must be a non-negative number, and `min_prediction_error_um` above zero. Without the section, or with a value missing or
 negative, the band is off for the run and the log says why.
 
 ### Example: Validating and using approach-from-safe-Z

@@ -14,8 +14,7 @@ from microscope_command_server.acquisition import z_reference as zr
 SETTINGS = zr.ZBandSettings(
     tissue_height_um=3.0,
     min_prediction_error_um=1.0,
-    plane_min_spread_um=500.0,
-    max_slide_tilt_um_per_mm=6.2,
+    slide_tilt_um_per_mm=3.0,
 )
 
 
@@ -37,47 +36,81 @@ def test_parse_reads_points_and_rejects_malformed_text():
             zr.parse_z_reference(bad)
 
 
-def test_a_plane_through_well_spread_points_predicts_with_its_floor_error_at_the_centre():
+def test_well_spread_points_predict_the_plane_with_nearly_the_floor_error():
     ref = zr.ZReference(PLANE_POINTS, SETTINGS)
-    assert ref.has_plane
     p = ref.predict(10000.0, 5000.0)
-    assert p.source == "plane"
-    assert p.z == pytest.approx(_plane_z(10000.0, 5000.0), abs=1e-6)
-    # Exact plane: residual RMS 0, so the error is the floor times sqrt(1 + 1/n).
+    assert p.z == pytest.approx(_plane_z(10000.0, 5000.0), abs=0.1)
     assert p.error_um == pytest.approx(
-        SETTINGS.min_prediction_error_um * math.sqrt(1 + 1 / 5), rel=1e-6
+        SETTINGS.min_prediction_error_um * math.sqrt(1 + 1 / 5), rel=0.01
     )
+    t = ref.tilt()
+    assert (t["x"], t["y"]) == pytest.approx((2.6, -1.0), abs=0.05)
 
 
-def test_the_error_grows_when_the_tile_lies_outside_the_points():
-    ref = zr.ZReference(PLANE_POINTS, SETTINGS)
-    inside = ref.predict(15000.0, 5000.0).error_um
-    outside = ref.predict(60000.0, 5000.0).error_um
-    far = ref.predict(110000.0, 5000.0).error_um
-    assert inside < outside < far
-    assert ref.predict(60000.0, 5000.0).z == pytest.approx(_plane_z(60000.0, 5000.0), abs=1e-6)
+def test_one_point_leaves_the_tilt_unknown_in_every_direction():
+    ref = zr.ZReference([(0.0, 0.0, 150.0)], SETTINGS)
+    for x, y in [(12000.0, 0.0), (0.0, 12000.0)]:
+        p = ref.predict(x, y)
+        assert p.z == 150.0
+        assert p.error_um == pytest.approx(math.sqrt(2 * 1.0**2 + (3.0 * 12) ** 2), rel=1e-6)
 
 
-def test_residual_scatter_raises_the_error_above_the_floor():
+def test_two_distant_points_teach_the_tilt_along_their_line_and_nothing_across_it():
+    ref = zr.ZReference([(0.0, 0.0, 150.0), (10000.0, 0.0, 170.0)], SETTINGS)
+    along = ref.predict(12000.0, 0.0)
+    across = ref.predict(5000.0, 6000.0)
+    assert along.z == pytest.approx(174.0, abs=0.5)
+    assert along.error_um < 2.5
+    assert across.z == pytest.approx(160.0, abs=0.5)
+    # Across the line the tilt is as unknown as with one point: 3 um/mm over 6 mm.
+    assert across.error_um == pytest.approx(18.0, rel=0.02)
+
+
+def test_two_close_points_teach_almost_nothing():
+    ref = zr.ZReference([(0.0, 0.0, 150.0), (100.0, 0.0, 151.0)], SETTINGS)
+    one = zr.ZReference([(0.0, 0.0, 150.0)], SETTINGS)
+    p = ref.predict(12000.0, 0.0)
+    assert p.error_um > 0.9 * one.predict(12000.0, 0.0).error_um
+    # A line through them would put this tile 120 um higher.
+    assert p.z == pytest.approx(150.5, abs=12.0)
+
+
+def test_heights_no_slide_could_have_widen_the_band_instead_of_setting_a_slope():
+    """60 um apart over 1 mm: tissue is odd or one focus is false. A line would predict -570 um."""
+    ref = zr.ZReference([(0.0, 0.0, 150.0), (1000.0, 0.0, 90.0)], SETTINGS)
+    assert ref.points_disagree
+    p = ref.predict(12000.0, 0.0)
+    assert 90.0 <= p.z <= 150.0
+    assert p.error_um > 40.0
+    near = ref.predict(500.0, 0.0)
+    assert abs(near.z - 150.0) < 2 * near.error_um and abs(near.z - 90.0) < 2 * near.error_um
+
+
+def test_a_steep_but_consistent_slide_is_believed():
+    """9.6 um/mm, the steepest well-fitted slide in the logs, from five points on a plane."""
+    points = [(x, y, 100.0 + 9.6e-3 * x) for x, y, _ in PLANE_POINTS]
+    ref = zr.ZReference(points, SETTINGS)
+    assert not ref.points_disagree
+    p = ref.predict(20000.0, 5000.0)
+    assert p.z == pytest.approx(292.0, abs=1.0)
+    assert p.error_um < 2.0
+
+
+def test_scatter_about_the_plane_raises_the_error_above_the_floor():
     noisy = [(x, y, z + d) for (x, y, z), d in zip(PLANE_POINTS, [3.0, -3.0, -3.0, 3.0, 0.0])]
-    ref = zr.ZReference(noisy, SETTINGS)
-    assert ref.predict(10000.0, 5000.0).error_um > 2.0
+    assert zr.ZReference(noisy, SETTINGS).predict(10000.0, 5000.0).error_um > 2.0
 
 
-def test_collinear_or_bunched_points_use_the_nearest_point():
-    line = [(0.0, 0.0, 100.0), (5000.0, 0.0, 110.0), (10000.0, 0.0, 120.0)]
-    ref = zr.ZReference(line, SETTINGS)
-    assert not ref.has_plane
-    p = ref.predict(5100.0, 2000.0)
-    assert p.source == "nearest point"
-    assert p.z == 110.0
-    dist_mm = math.hypot(100.0, 2000.0) / 1000.0
-    assert p.error_um == pytest.approx(
-        SETTINGS.min_prediction_error_um + SETTINGS.max_slide_tilt_um_per_mm * dist_mm
-    )
-    bunched = [(0.0, 0.0, 100.0), (200.0, 0.0, 101.0), (0.0, 200.0, 99.0)]
-    assert not zr.ZReference(bunched, SETTINGS).has_plane
-    assert not zr.ZReference([(0.0, 0.0, 100.0)], SETTINGS).has_plane
+def test_the_log_line_says_how_well_the_tilt_is_known_each_way():
+    text = zr.ZReference([(0.0, 0.0, 150.0), (10000.0, 0.0, 170.0)], SETTINGS).describe()
+    assert "tilt X +2.0" in text and "along 0 deg" in text and "+/- 6.0 across" in text
+    assert "one point shows no tilt" in zr.ZReference([(0.0, 0.0, 1.0)], SETTINGS).describe()
+
+
+def test_tiles_that_touch_are_one_piece_and_a_gap_makes_two():
+    row = [(450.0 * i, 0.0) for i in range(4)]
+    assert list(zr.tissue_pieces(row + [(1800.0, 360.0)], 640.0)) == [0] * 5
+    assert list(zr.tissue_pieces(row + [(5000.0, 0.0), (5450.0, 0.0)], 640.0)) == [0] * 4 + [1] * 2
 
 
 def test_band_half_width_is_search_range_plus_twice_the_error_plus_tissue():
@@ -135,12 +168,11 @@ def test_settings_come_from_the_yaml_section():
         {
             "tissue_height_um": 3,
             "min_prediction_error_um": 1,
-            "plane_min_spread_um": 500,
-            "max_slide_tilt_um_per_mm": 6.2,
+            "slide_tilt_um_per_mm": 3.0,
         }
     )
     assert problem is None
-    assert settings.max_slide_tilt_um_per_mm == 6.2
+    assert settings.slide_tilt_um_per_mm == 3.0
 
 
 def test_a_missing_or_bad_section_turns_the_band_off_with_a_reason():
@@ -151,8 +183,11 @@ def test_a_missing_or_bad_section_turns_the_band_off_with_a_reason():
         {
             "tissue_height_um": -1,
             "min_prediction_error_um": 1,
-            "plane_min_spread_um": 500,
-            "max_slide_tilt_um_per_mm": 6,
+            "slide_tilt_um_per_mm": 3,
         }
     )
     assert settings is None and "tissue_height_um" in problem
+    settings, problem = zr.ZBandSettings.from_section(
+        {"tissue_height_um": 3, "min_prediction_error_um": 0, "slide_tilt_um_per_mm": 3}
+    )
+    assert settings is None and "above zero" in problem

@@ -15,15 +15,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-#: A plane has three unknowns, so it needs at least this many points.
-PLANE_MIN_POINTS = 3
-
 #: The keys of the ``z_band`` section of autofocus_<scope>.yml, all required.
 Z_BAND_KEYS = (
     "tissue_height_um",
     "min_prediction_error_um",
-    "plane_min_spread_um",
-    "max_slide_tilt_um_per_mm",
+    "slide_tilt_um_per_mm",
 )
 
 
@@ -33,16 +29,14 @@ class ZBandSettings:
 
     Attributes:
         tissue_height_um: allowance for section topography off the reference plane, um
-        min_prediction_error_um: smallest one-sigma error claimed for a prediction, um
-        plane_min_spread_um: RMS spread (um) the points need along their narrowest direction
-            before a plane is fitted; with less, the nearest point predicts
-        max_slide_tilt_um_per_mm: tilt allowed per mm of distance from the nearest point
+        min_prediction_error_um: smallest one-sigma scatter assumed for one reference point, um
+        slide_tilt_um_per_mm: how much slides tilt on this stage: the one-sigma tilt along
+            each of X and Y, measured over many slides
     """
 
     tissue_height_um: float
     min_prediction_error_um: float
-    plane_min_spread_um: float
-    max_slide_tilt_um_per_mm: float
+    slide_tilt_um_per_mm: float
 
     @staticmethod
     def from_section(section: Any) -> Tuple[Optional["ZBandSettings"], Optional[str]]:
@@ -52,7 +46,7 @@ class ZBandSettings:
             section: the ``z_band`` mapping, or None when the YAML has none
         Returns:
             (settings, None), or (None, why) when the section is missing or a value is not a
-            non-negative number
+            non-negative number (``min_prediction_error_um`` must be above zero)
         """
         if not isinstance(section, dict):
             return None, "autofocus YAML has no z_band section"
@@ -65,6 +59,8 @@ class ZBandSettings:
             if not math.isfinite(value) or value < 0:
                 return None, f"z_band.{key} must be a non-negative number, got {section[key]!r}"
             values[key] = value
+        if values["min_prediction_error_um"] == 0:
+            return None, "z_band.min_prediction_error_um must be above zero"
         return ZBandSettings(**values), None
 
 
@@ -154,11 +150,10 @@ def narrow_z_limits_to_insert(
 
 @dataclass(frozen=True)
 class ZPrediction:
-    """Predicted focus Z at one XY, its one-sigma error (um), and ``"plane"`` or ``"nearest point"``."""
+    """Predicted focus Z at one XY and its one-sigma error, um."""
 
     z: float
     error_um: float
-    source: str
 
 
 @dataclass(frozen=True)
@@ -176,7 +171,6 @@ class ZBand:
     raw_predicted_z: float
     error_um: float
     half_width_um: float
-    source: str
     empty: bool = False
 
     @property
@@ -199,7 +193,22 @@ class ZBand:
 
 
 class ZReference:
-    """The slide's reference focus points, and the focus Z they predict at any XY."""
+    """The reference focus points of one piece of tissue, and the focus Z they predict at any XY.
+
+    The focus surface is taken to be a tilted plane. Before any point is measured, the tilt along
+    X and along Y is only known to be of the usual size (``slide_tilt_um_per_mm``); the points then
+    narrow it down as far as they can, direction by direction. Points far apart fix the tilt along
+    the line between them; points close together, or a direction they do not span, leave it nearly
+    unknown, and the error grows with distance that way. One, two, collinear and spread-out points
+    are the same calculation (a Gaussian-process prediction with a linear kernel), so nothing
+    switches at a point count.
+
+    Two points always fit a line exactly, so a fit cannot vouch for itself. Heights that differ by
+    more than usual tilts explain are therefore put down to scatter in the heights, not to a steep
+    slope: the scatter of one point is the most likely value given all of them (restricted
+    likelihood), never below ``min_prediction_error_um``. The prediction then stays near the points
+    and its error grows to cover their disagreement.
+    """
 
     def __init__(self, points: Sequence[Tuple[float, float, float]], settings: ZBandSettings):
         pts = np.asarray(points, dtype=float).reshape(-1, 3)
@@ -208,51 +217,83 @@ class ZReference:
         self.settings = settings
         self.points = pts
         self._center = pts[:, :2].mean(axis=0)
-        self._plane = self._fit_plane(pts)
+        self._offsets_mm = (pts[:, :2] - self._center) / 1000.0
+        floor = settings.min_prediction_error_um
+        best = self._solve(floor)
+        spread = float(np.ptp(pts[:, 2]))
+        if spread > floor:
+            for scatter in np.geomspace(floor, spread, 60)[1:]:
+                candidate = self._solve(float(scatter))
+                if candidate["likelihood"] > best["likelihood"] + 1e-9:
+                    best = candidate
+        self._fit = best
+
+    def _solve(self, scatter: float) -> Dict[str, Any]:
+        """The plane for one assumed scatter per point, and how likely the heights are under it."""
+        d = self._offsets_mm
+        n = len(d)
+        cov = scatter**2 * np.eye(n) + self.settings.slide_tilt_um_per_mm**2 * d @ d.T
+        inv = np.linalg.inv(cov)
+        ones = np.ones(n)
+        total = float(ones @ inv @ ones)
+        mean = float(ones @ inv @ self.points[:, 2]) / total
+        residual = self.points[:, 2] - mean
+        likelihood = -0.5 * (
+            np.linalg.slogdet(cov)[1] + math.log(total) + float(residual @ inv @ residual)
+        )
+        return {
+            "scatter": scatter,
+            "inv": inv,
+            "total": total,
+            "mean": mean,
+            "pull": inv @ residual,
+            "likelihood": likelihood,
+        }
 
     @property
-    def has_plane(self) -> bool:
-        return self._plane is not None
-
-    def _fit_plane(self, pts: np.ndarray):
-        n = len(pts)
-        if n < PLANE_MIN_POINTS:
-            return None
-        d = pts[:, :2] - self._center
-        # Spread along the narrowest direction: zero for collinear points.
-        minor = math.sqrt(max(0.0, float(np.linalg.eigvalsh(np.cov(d.T, bias=True))[0])))
-        if minor < self.settings.plane_min_spread_um:
-            return None
-        design = np.column_stack([np.ones(n), d])
-        coef, *_ = np.linalg.lstsq(design, pts[:, 2], rcond=None)
-        residuals = pts[:, 2] - design @ coef
-        rms = math.sqrt(float(residuals @ residuals) / (n - 3)) if n > 3 else 0.0
-        return (
-            coef,
-            np.linalg.inv(design.T @ design),
-            max(rms, self.settings.min_prediction_error_um),
-        )
+    def scatter_um(self) -> float:
+        """One-sigma scatter of a reference point about the plane, um."""
+        return self._fit["scatter"]
 
     def predict(self, x: float, y: float) -> ZPrediction:
-        """Focus Z at ``(x, y)`` with its error.
+        """Focus Z at ``(x, y)`` with its error: what the points leave unknown there, plus scatter."""
+        fit = self._fit
+        tilt = self.settings.slide_tilt_um_per_mm
+        at = (np.array([x, y], dtype=float) - self._center) / 1000.0
+        k = tilt**2 * self._offsets_mm @ at
+        level = 1.0 - float(k @ fit["inv"].sum(axis=1))
+        variance = (
+            fit["scatter"] ** 2
+            + tilt**2 * float(at @ at)
+            - float(k @ fit["inv"] @ k)
+            + level**2 / fit["total"]
+        )
+        return ZPrediction(
+            fit["mean"] + float(k @ fit["pull"]), math.sqrt(max(variance, fit["scatter"] ** 2))
+        )
 
-        With a plane the error is the least-squares prediction error
-        ``sigma * sqrt(1 + x0' (X'X)^-1 x0)``: the residual scatter near the points' centroid,
-        growing with the square of the distance outside them because the tilt's own
-        uncertainty is multiplied by the lever arm. Without a plane it is the nearest point's
-        Z, wrong by up to ``max_slide_tilt_um_per_mm`` times the distance to it.
+    def tilt(self) -> Dict[str, float]:
+        """The estimated tilt, and how well it is known in the best and worst known directions.
+
+        Returns:
+            ``x`` and ``y`` tilt, ``known`` and ``unknown`` one-sigma errors, all um/mm, and
+            ``direction_deg``, the stage direction ``known`` applies to (0 along X)
         """
-        if self._plane is not None:
-            coef, cov, sigma = self._plane
-            x0 = np.array([1.0, x - self._center[0], y - self._center[1]])
-            z = float(x0 @ coef)
-            error = sigma * math.sqrt(1.0 + float(x0 @ cov @ x0))
-            return ZPrediction(z, error, "plane")
-        dists = np.hypot(self.points[:, 0] - x, self.points[:, 1] - y)
-        i = int(np.argmin(dists))
-        s = self.settings
-        error = s.min_prediction_error_um + s.max_slide_tilt_um_per_mm * float(dists[i]) / 1000.0
-        return ZPrediction(float(self.points[i, 2]), error, "nearest point")
+        tilt = self.settings.slide_tilt_um_per_mm
+        d = self._offsets_mm
+        slope = tilt**2 * d.T @ self._fit["pull"]
+        if tilt == 0:
+            return {"x": 0.0, "y": 0.0, "known": 0.0, "unknown": 0.0, "direction_deg": 0.0}
+        information = np.eye(2) / tilt**2 + d.T @ d / self._fit["scatter"] ** 2
+        values, vectors = np.linalg.eigh(information)
+        best = vectors[:, 1]
+        return {
+            "x": float(slope[0]),
+            "y": float(slope[1]),
+            "known": float(1.0 / math.sqrt(values[1])),
+            "unknown": float(1.0 / math.sqrt(values[0])),
+            "direction_deg": float(math.degrees(math.atan2(best[1], best[0])) % 180.0),
+        }
 
     def band_at(
         self,
@@ -290,14 +331,90 @@ class ZReference:
             raw_predicted_z=pred.z,
             error_um=pred.error_um,
             half_width_um=half,
-            source=pred.source,
             empty=empty,
         )
 
-    def describe(self) -> Dict[str, Any]:
-        """Summary for the log."""
-        return {
-            "points": len(self.points),
-            "model": "plane" if self._plane is not None else "nearest point",
-            "sigma_um": round(self._plane[2], 3) if self._plane is not None else None,
-        }
+    def describe(self) -> str:
+        """The reference in words, for the log."""
+        t = self.tilt()
+        text = f"{len(self.points)} point(s), tilt X {t['x']:+.1f} Y {t['y']:+.1f} um/mm, "
+        if len(self.points) == 1:
+            text += f"unknown to +/- {2 * t['unknown']:.1f} um/mm (one point shows no tilt)"
+        else:
+            text += (
+                f"known to +/- {2 * t['known']:.1f} along {t['direction_deg']:.0f} deg and "
+                f"+/- {2 * t['unknown']:.1f} across, point scatter {self.scatter_um:.1f} um"
+            )
+        return text
+
+    @property
+    def points_disagree(self) -> bool:
+        """Whether the heights differ by more than the usual slide tilt and focus scatter explain."""
+        return self.scatter_um > self.settings.min_prediction_error_um + (
+            self.settings.tissue_height_um
+        )
+
+
+def tissue_pieces(tiles: Sequence[Tuple[float, float]], link_um: float) -> np.ndarray:
+    """Label tiles by connected piece: tiles closer than ``link_um`` belong together.
+
+    Returns:
+        one integer label per tile, from 0
+    """
+    xy = np.asarray(tiles, dtype=float).reshape(-1, 2)
+    labels = np.full(len(xy), -1, dtype=int)
+    piece = 0
+    for start in range(len(xy)):
+        if labels[start] >= 0:
+            continue
+        labels[start] = piece
+        frontier = [start]
+        while frontier:
+            i = frontier.pop()
+            near = np.hypot(xy[:, 0] - xy[i, 0], xy[:, 1] - xy[i, 1]) <= link_um
+            new = np.flatnonzero(near & (labels < 0))
+            labels[new] = piece
+            frontier.extend(new.tolist())
+        piece += 1
+    return labels
+
+
+class RegionZReference:
+    """Reference focus for one acquired region: each connected piece uses only its own points.
+
+    Separate pieces of tissue sit at unrelated heights, so a point measured on one says nothing
+    about another. A point belongs to a piece when it lies within one field of view of one of the
+    piece's tiles. A piece without a point has no band.
+    """
+
+    def __init__(
+        self,
+        points: Sequence[Tuple[float, float, float]],
+        tiles: Sequence[Tuple[float, float]],
+        fov_diagonal_um: float,
+        settings: ZBandSettings,
+    ):
+        self._tiles = np.asarray(tiles, dtype=float).reshape(-1, 2)
+        if len(self._tiles) == 0:
+            raise ValueError("RegionZReference needs at least one tile")
+        # Neighboring tiles, diagonal ones included, are closer than one field diagonal.
+        self._labels = tissue_pieces(self._tiles, fov_diagonal_um)
+        by_piece: Dict[int, List[Tuple[float, float, float]]] = {}
+        self.unused = 0
+        for point in points:
+            distance, label = self._nearest(point[0], point[1])
+            if distance <= fov_diagonal_um:
+                by_piece.setdefault(label, []).append(point)
+            else:
+                self.unused += 1
+        self.pieces = int(self._labels.max()) + 1
+        self.references = {label: ZReference(p, settings) for label, p in by_piece.items()}
+
+    def _nearest(self, x: float, y: float) -> Tuple[float, int]:
+        d = np.hypot(self._tiles[:, 0] - x, self._tiles[:, 1] - y)
+        i = int(np.argmin(d))
+        return float(d[i]), int(self._labels[i])
+
+    def reference_at(self, x: float, y: float) -> Optional[ZReference]:
+        """The reference of the piece the tile at ``(x, y)`` belongs to, or None without one."""
+        return self.references.get(self._nearest(x, y)[1])
