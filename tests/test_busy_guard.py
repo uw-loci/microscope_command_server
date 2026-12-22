@@ -229,3 +229,11 @@ def test_what_a_waiting_acquisition_needs_stays_allowed():
         conn = FakeConn(b"payload")
         assert not busy.refuse_stage_move(conn, _command_bytes(name), {MAIN: State.RUNNING}, MAIN)
         assert conn.sent == b""
+
+
+def test_the_busy_wording_qpsc_recognizes_is_unchanged():
+    """QPSC's MicroscopeSocketClient.busyRefusal() looks for these exact words
+    (qupath-extension-qpsc SOCKET_PROTOCOL.md). Change both sides together."""
+    assert busy_reply(MAIN, "run an autofocus test").startswith(
+        "FAILED:busy: an acquisition is running for "
+    )
