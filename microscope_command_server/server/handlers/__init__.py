@@ -123,7 +123,10 @@ from microscope_command_server.server.handlers.streaming_focus import (
 from microscope_command_server.server.handlers.rapid_scan import handle_rapid_scan
 from microscope_command_server.server.handlers.af_trace import handle_aftrace
 
-from microscope_command_server.server.handlers.busy import COMMAND_NAMES, refuse_stage_move
+from microscope_command_server.server.handlers.busy import (
+    COMMAND_NAMES,  # noqa: F401
+    refuse_stage_move,  # noqa: F401
+)
 
 # Map 8-byte command bytes -> handler function
 COMMAND_HANDLERS = {

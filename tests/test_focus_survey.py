@@ -7,7 +7,7 @@ invariants are all about the survey being unable to hurt a run: every failure mo
 skips a point rather than stopping, and it never prompts a human it cannot reach.
 """
 
-import io
+from pathlib import Path
 import pathlib
 import re
 
@@ -21,7 +21,7 @@ SRC_PATH = (
     / "acquisition"
     / "workflow.py"
 )
-SOURCE = io.open(SRC_PATH, encoding="utf-8").read()
+SOURCE = Path(SRC_PATH).read_text(encoding="utf-8")
 
 
 def _load(name, after):

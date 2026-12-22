@@ -7,6 +7,7 @@ committed a focus. Reproduced on the demo microscope: ABORTAF acknowledged at 16
 then seven more evaluations and "committed final Z=5.205".
 """
 
+from pathlib import Path
 import threading
 
 import numpy as np
@@ -93,7 +94,7 @@ def test_without_a_cancel_the_fallback_still_converges(monkeypatch):
 
 def test_the_fallback_is_handed_the_abort_event():
     src = sf.__file__
-    text = open(src, encoding="utf-8").read()
+    text = Path(src).read_text(encoding="utf-8")
     call = text[text.index("brent_result = _brent_fallback_scan(") :]
     call = call[: call.index(")")]
     assert "abort_event=abort_event" in call

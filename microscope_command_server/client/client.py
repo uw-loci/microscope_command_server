@@ -131,7 +131,7 @@ class QuPathTestClient:
             try:
                 self.socket.send(ExtendedCommand.DISCONNECT)
                 time.sleep(0.1)
-            except:
+            except BaseException:
                 pass
             finally:
                 self.socket.close()

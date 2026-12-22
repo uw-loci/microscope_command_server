@@ -16,6 +16,7 @@ import numpy as np
 
 from microscope_command_server.acquisition.flatfield import raw_tiles_requested
 from microscope_command_server.server.stuck_call import report_if_stuck
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def handle_getlive(conn, client, hardware, settings, **kwargs):
             is_live = True
         # Also check via studio if available
         elif hardware.studio is not None:
-            try:
+            try:  # noqa: SIM105
                 is_live = hardware.studio.live().is_live_mode_on()
             except Exception:
                 pass  # Fall back to is_sequence_running result
@@ -81,10 +82,8 @@ def handle_setlive(conn, client, hardware, settings, **kwargs):
                         time.sleep(0.1)
                     logger.info("Stopped core sequence acquisition via SETLIVE OFF")
                     # Clear stale frames from the circular buffer
-                    try:
+                    with contextlib.suppress(Exception):
                         hardware.core.clear_circular_buffer()
-                    except Exception:
-                        pass
             except Exception as seq_err:
                 logger.warning("Could not stop core sequence: %s", seq_err)
 
@@ -140,10 +139,8 @@ def handle_getframe(conn, client, hardware, settings, **kwargs):
         conn.sendall(header + raw_bytes)
     except Exception as e:
         logger.error("GETFRAME failed: %s", e)
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(struct.pack(">5i", 0, 0, 0, 0, 0))
-        except Exception:
-            pass
 
 
 def handle_correctframe(conn, client, hardware, settings, **kwargs):
@@ -162,8 +159,6 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
     textual ``FAILED:<reason>`` so the Java client falls back to an uncorrected snap.
     """
     from pathlib import Path
-
-    from microscope_command_server.server.protocol import END_MARKER
 
     addr = client.addr
     logger.info("Client %s requested corrected frame", addr)
@@ -253,10 +248,8 @@ def handle_correctframe(conn, client, hardware, settings, **kwargs):
         )
     except Exception as e:
         logger.exception("CORRECTFRAME failed: %s", e)
-        try:
+        with contextlib.suppress(Exception):
             _fail(f"Internal error: {e}")
-        except Exception:
-            pass
 
 
 def _send_frame(conn, frame):
@@ -643,7 +636,7 @@ def _apply_snap_white_balance(hardware, params, angle, exposure_ms, yaml_path, l
         # Get objective/detector from params or hardware.settings
         wb_objective = params.get("objective")
         wb_detector = params.get("detector")
-        if not wb_objective or not wb_detector:
+        if not wb_objective or not wb_detector:  # noqa: SIM102
             if hasattr(hardware, "settings") and hardware.settings:
                 wb_objective = (
                     wb_objective

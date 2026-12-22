@@ -100,7 +100,7 @@ def handle_config(conn, client, hardware, settings, **kwargs):
     addr = kwargs["addr"]
     config_manager = kwargs["config_manager"]
     connection_state_lock = kwargs["connection_state_lock"]
-    current_server_configured = kwargs.get("server_configured", False)
+    kwargs.get("server_configured", False)
     current_active_addr = kwargs.get("active_connection_addr")
     current_active_config_path = kwargs.get("active_connection_config_path")
     start_session_logging = kwargs.get("start_session_logging")

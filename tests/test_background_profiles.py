@@ -78,7 +78,7 @@ def test_metadata_says_which_background_and_whether_it_was_applied(tmp_path):
         output_path=tmp_path, params=params, tile_measurements=[], sat_monitor=None
     )
     meta = json.loads((tmp_path / "acquisition_metadata.json").read_text())
-    acq = meta["acquisition_parameters"] if "acquisition_parameters" in meta else meta
+    acq = meta.get("acquisition_parameters", meta)
     found = _find_key(meta, "bg_profile")
     assert found == "carrier4"
     assert _find_key(meta, "bg_folder") == "D:/bg/profiles/carrier4/DET/bf/10x"

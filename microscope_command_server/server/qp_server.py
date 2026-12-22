@@ -25,6 +25,7 @@ from datetime import datetime
 
 
 from microscope_control.config import ConfigManager
+import contextlib
 
 
 def check_for_existing_server(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -66,21 +67,29 @@ def check_for_existing_server(host: str, port: int, timeout: float = 0.5) -> boo
         # Any other error - assume no server running
         return False
     finally:
-        try:
+        with contextlib.suppress(Exception):
             test_socket.close()
-        except Exception:
-            pass
 
 
-from microscope_control.hardware.pycromanager import (
+from microscope_control.hardware.pycromanager import (  # noqa: E402
     PycromanagerHardware,
     init_pycromanager,
     MicroManagerConnectionError,
 )
-from microscope_command_server.server.protocol import TCP_PORT
-from microscope_command_server.acquisition.workflow import _acquisition_workflow
-from microscope_command_server.version_info import format_log_header, shadowed_modules
-from microscope_command_server.trace.recorder import SessionRecorder, command_scope
+from microscope_command_server.server.protocol import (  # noqa: E402
+    TCP_PORT,
+)
+from microscope_command_server.acquisition.workflow import (  # noqa: E402
+    _acquisition_workflow,
+)
+from microscope_command_server.version_info import (  # noqa: E402
+    format_log_header,
+    shadowed_modules,
+)
+from microscope_command_server.trace.recorder import (  # noqa: E402
+    SessionRecorder,
+    command_scope,
+)
 
 # Boot/pre-connection logging is configured by initialize_server() at startup.
 # The logger itself is defined at import time because module-level functions

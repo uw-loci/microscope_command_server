@@ -11,6 +11,7 @@ import pytest
 from microscope_command_server.server.handlers import streaming_focus as sf
 
 from tests.test_streaming_af_live_pause import FULL, FakeCore, FakeStudio
+import contextlib
 
 
 class ScanCore(FakeCore):
@@ -88,10 +89,8 @@ def test_unavailable_reply_to_a_client_that_left_still_restores_the_camera(handl
     core = ScanCore(exposure_ms=TOO_LONG_MS)
     conn = Connection(fail_on="UNAVAILABLE")
 
-    try:
+    with contextlib.suppress(BrokenPipeError):
         run_handler(core, conn)
-    except BrokenPipeError:
-        pass
 
     assert_camera_is_back(core)
 
@@ -107,10 +106,8 @@ def test_saturated_preflight_reply_to_a_client_that_left_still_restores_the_came
     core = ScanCore(exposure_ms=0.01)
     conn = Connection(fail_on="UNAVAILABLE")
 
-    try:
+    with contextlib.suppress(BrokenPipeError):
         run_handler(core, conn)
-    except BrokenPipeError:
-        pass
 
     assert_camera_is_back(core)
 

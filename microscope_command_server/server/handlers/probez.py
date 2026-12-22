@@ -30,6 +30,7 @@ import time
 from datetime import datetime
 
 import numpy as np
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -395,10 +396,8 @@ def _step2_nonblocking_position_readback(core, focus_device: str, z0: float) -> 
                 time.sleep(0.005)
 
             # Ensure fully arrived (defensive).
-            try:
+            with contextlib.suppress(Exception):
                 core.wait_for_device(focus_device)
-            except Exception:
-                pass
             z_final = core.get_position(focus_device)
 
             # Compact summary of the position trace.
@@ -579,14 +578,10 @@ def _measure_free_run_frame_rate(core) -> None:
                 break
             time.sleep(0.002)
     finally:
-        try:
+        with contextlib.suppress(Exception):
             core.stop_sequence_acquisition()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             core.clear_circular_buffer()
-        except Exception:
-            pass
 
     if len(timestamps) < 2:
         _warn(
@@ -737,20 +732,16 @@ def _stream_one_range(core, focus_device: str, z0: float, range_um: float) -> No
             time.sleep(0.002)
 
         # Final defensive wait + end-position read.
-        try:
+        with contextlib.suppress(Exception):
             core.wait_for_device(focus_device)
-        except Exception:
-            pass
         z_final = core.get_position(focus_device)
     finally:
         try:
             core.stop_sequence_acquisition()
         except Exception as e:
             _warn(tag, f"stop_sequence_acquisition failed: {e}")
-        try:
+        with contextlib.suppress(Exception):
             core.clear_circular_buffer()
-        except Exception:
-            pass
 
     # Return to z0 for next trial.
     try:
@@ -1034,14 +1025,10 @@ def _streaming_stability_at_exposure(core, focus_device, z0, exposure_ms):
                 _warn(tag, f"pop failed: {e}")
                 break
     finally:
-        try:
+        with contextlib.suppress(Exception):
             core.stop_sequence_acquisition()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             core.clear_circular_buffer()
-        except Exception:
-            pass
 
     if len(metrics) < 5:
         _err(tag, f"only {len(metrics)} frames captured; insufficient for stats")
@@ -1322,10 +1309,8 @@ def _metric_validate_one_range(
     finally:
         # Restore MaxSpeed=100 for the stepped-sweep phase.
         _try_set_property(core, focus_device, speed_prop, "100")
-        try:
+        with contextlib.suppress(Exception):
             core.wait_for_device(focus_device)
-        except Exception:
-            pass
 
     # ---- Part 2: stepped sweep at full speed (ground truth) ----
     step_size = range_um / (METRIC_STEPPED_N_STEPS - 1)
@@ -1476,10 +1461,8 @@ def handle_probez(conn, client, hardware, settings, **kwargs):
     server_configured = kwargs.get("server_configured", False)
     if not server_configured:
         _err("start", "Server not configured; send CONFIG first")
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(b"PROBEZFL")
-        except Exception:
-            pass
         return
 
     core = hardware.core
@@ -1540,17 +1523,13 @@ def handle_probez(conn, client, hardware, settings, **kwargs):
             _step5_metric_validation(core, focus_device, z0, speed_prop, csv_dir)
 
         _log("done", "Probe completed successfully")
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(b"PROBEZOK")
-        except Exception:
-            pass
 
     except Exception as e:
         _err("error", f"Probe raised: {e}", exc_info=True)
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(b"PROBEZFL")
-        except Exception:
-            pass
     finally:
         if restore is not None:
             _restore_focus_device(core, restore)

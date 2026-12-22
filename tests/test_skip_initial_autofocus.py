@@ -11,10 +11,8 @@ manual fallback all still run, and the test asserts the flag does not touch the 
 would turn those off.
 """
 
-import io
+from pathlib import Path
 import re
-
-import pytest
 
 SRC = "microscope_command_server/acquisition/workflow.py"
 
@@ -52,7 +50,7 @@ class _Ctx:
 
 
 def _load_skip_fn():
-    src = io.open(SRC, encoding="utf-8").read()
+    src = Path(SRC).read_text(encoding="utf-8")
     start = src.index("def _adopt_current_focus_as_initial(")
     end = src.index("def _run_pre_acquisition_autofocus(", start)
     ns = {"AcquisitionContext": object}
@@ -84,7 +82,7 @@ def test_skip_does_not_disable_autofocus_for_the_remaining_positions():
 
 def test_the_real_path_sets_exactly_these_fields_and_no_others():
     """Guards the contract above against the real function growing a fifth field."""
-    src = io.open(SRC, encoding="utf-8").read()
+    src = Path(SRC).read_text(encoding="utf-8")
     start = src.index("def _run_pre_acquisition_autofocus(")
     end = src.index("def _handle_tile_autofocus(", start)
     body = src[start:end]
@@ -102,7 +100,7 @@ def test_the_real_path_sets_exactly_these_fields_and_no_others():
 
 
 def test_the_flag_is_parsed_off_the_wire():
-    src = io.open(SRC, encoding="utf-8").read()
+    src = Path(SRC).read_text(encoding="utf-8")
     assert '"--af-skip-initial"' in src
     assert 'params["af_skip_initial"] = True' in src
     assert 'params.get("af_skip_initial")' in src

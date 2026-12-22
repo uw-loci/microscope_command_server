@@ -217,7 +217,7 @@ def handle_setilmd(conn, client, hardware, settings, **kwargs):
         # Also accept the active illumination if it matches by device --
         # covers programmatic overrides that may not round-trip through
         # the modalities iteration above.
-        if target is None and hardware._illumination is not None:
+        if target is None and hardware._illumination is not None:  # noqa: SIM102
             if getattr(hardware._illumination, "_device", None) == device_name:
                 target = hardware._illumination
 

@@ -62,6 +62,7 @@ from microscope_command_server.server.probe_parsers import (
     classify_allowed_values,
     pick_recommended_values,
 )
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -265,10 +266,8 @@ def _measure_velocity_um_s(
         return None, info
     finally:
         stop_event.set()
-        try:
+        with contextlib.suppress(Exception):
             poll_thread.join(timeout=0.5)
-        except Exception:
-            pass
 
     # Average the two halves; reject obviously-wrong readings (e.g.
     # zero or sub-millisecond -- the busy loop has its own poll
@@ -355,10 +354,8 @@ def handle_probe_stage_af(conn, client, hardware, settings, **kwargs):
         message = read_message_string(conn)
     except Exception as e:
         logger.error("PRBSAF: read_message failed: %s", e)
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(f"FAILED:read-message: {e}".encode())
-        except Exception:
-            pass
         return
     if message is None:
         message = ""

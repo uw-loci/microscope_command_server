@@ -14,7 +14,7 @@ import tempfile
 # first, where it is installed, keeps the stand-ins out of the way of the tests
 # that need the real classes (the demo microscope). Where the stack is not
 # installed this is a no-op and those tests skip themselves.
-try:  # pragma: no cover - environment dependent
+try:  # pragma: no cover - environment dependent  # noqa: SIM105
     import microscope_control.hardware.pycromanager  # noqa: F401,E402
 except Exception:  # noqa: BLE001
     pass

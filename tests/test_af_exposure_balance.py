@@ -75,13 +75,13 @@ class _Camera:
         return self._per_channel
 
     def apply_settings(self, exposures, unified_gain, analog_red, analog_blue, individual_exposure):
-        self.applied = dict(
-            exposures=dict(exposures),
-            unified_gain=unified_gain,
-            analog_red=analog_red,
-            analog_blue=analog_blue,
-            individual_exposure=individual_exposure,
-        )
+        self.applied = {
+            "exposures": dict(exposures),
+            "unified_gain": unified_gain,
+            "analog_red": analog_red,
+            "analog_blue": analog_blue,
+            "individual_exposure": individual_exposure,
+        }
 
 
 class _Hardware:

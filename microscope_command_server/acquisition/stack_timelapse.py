@@ -18,7 +18,7 @@ import math
 import time
 import logging
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple, Callable
+from typing import Any, List, Dict, Optional, Tuple, Callable
 
 from microscope_command_server.acquisition.flatfield import (
     FlatfieldCorrector,

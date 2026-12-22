@@ -14,6 +14,7 @@ import re
 import struct
 import time
 import logging
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -841,10 +842,7 @@ def handle_getcap(conn, client, hardware, settings, **kwargs):
         profiles = settings.get("acquisition_profiles", {}) or {}
         modalities = settings.get("modalities", {}) or {}
 
-        if requested:
-            profile_name = requested
-        else:
-            profile_name = hardware._active_profile or ""
+        profile_name = requested or (hardware._active_profile or "")
 
         profile_cfg = _resolve_profile(profile_name, profiles)
         modality_name, mod_config = _modality_section_for_profile(profile_cfg, modalities)
@@ -936,7 +934,5 @@ def handle_getcap(conn, client, hardware, settings, **kwargs):
         )
     except Exception as e:
         logger.error("GETCAP failed: %s", e, exc_info=True)
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(struct.pack(">I", 0))
-        except Exception:
-            pass

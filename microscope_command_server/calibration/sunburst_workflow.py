@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
+import contextlib
 
 
 def run_sunburst_calibration(
@@ -279,10 +280,8 @@ def _read_current_camera_settings(hardware, logger) -> Dict[str, str]:
 
     try:
         camera = None
-        try:
+        with contextlib.suppress(Exception):
             camera = hardware.get_camera_name()
-        except Exception:
-            pass
 
         cam = hardware.camera
         if cam.supports_per_channel_exposure():

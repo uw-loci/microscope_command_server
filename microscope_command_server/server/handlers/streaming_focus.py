@@ -596,7 +596,7 @@ def _pop_tagged_frame(core) -> Tuple[Optional[np.ndarray], Optional[float]]:
             tag_w_int = int(tag_w)
             core_h = int(core.get_image_height())
             core_w = int(core.get_image_width())
-            if tag_h_int != core_h or tag_w_int != core_w:
+            if tag_h_int != core_h or tag_w_int != core_w:  # noqa: SIM102
                 if not getattr(_pop_tagged_frame, "_dim_warn_logged", False):
                     logger.warning(
                         "STREAM_AF:DIMENSION MISMATCH detected -- core says "
@@ -627,10 +627,7 @@ def _pop_tagged_frame(core) -> Tuple[Optional[np.ndarray], Optional[float]]:
     try:
         total = arr.size
         nch = total // (h * w) if (h * w) > 0 else 1
-        if nch <= 1:
-            img = arr.reshape(h, w)
-        else:
-            img = arr.reshape(h, w, nch)
+        img = arr.reshape(h, w) if nch <= 1 else arr.reshape(h, w, nch)
         return img, elapsed_ms
     except Exception:
         return arr, elapsed_ms
@@ -785,10 +782,8 @@ def _fresh_frame_as_numpy(core) -> Optional[np.ndarray]:
     or no frame arrives in time.
     """
     sequence_running = False
-    try:
+    with contextlib.suppress(Exception):
         sequence_running = bool(core.is_sequence_running())
-    except Exception:
-        pass
 
     if sequence_running:
         try:
@@ -874,7 +869,7 @@ def _snap_image_as_numpy(core) -> Optional[np.ndarray]:
 # AF wrapper below catches that and falls back to the modality default
 # with a logged warning so a stale YAML cannot crash an acquisition --
 # the user gets a clear "renamed to X" message in the log instead.
-from microscope_imageprocessing.focus import (
+from microscope_imageprocessing.focus import (  # noqa: E402
     UnknownMetricError,
     modality_default_metric,
     resolve_metric,
@@ -1334,10 +1329,8 @@ def _apply_crop_roi(core, crop_factor: float) -> Tuple[Optional[Tuple[int, int, 
     # JAI / GenAPI requires the sequence to be stopped before ROI
     # changes. Stop first.
     seq_running = False
-    try:
+    with contextlib.suppress(Exception):
         seq_running = bool(core.is_sequence_running())
-    except Exception:
-        pass
 
     if seq_running:
         try:
@@ -1384,10 +1377,8 @@ def _apply_crop_roi(core, crop_factor: float) -> Tuple[Optional[Tuple[int, int, 
         if baseline is None:
             logger.warning("STREAM_AF:no ROI baseline available; skipping crop")
             if seq_running:
-                try:
+                with contextlib.suppress(Exception):
                     core.start_continuous_sequence_acquisition(0)
-                except Exception:
-                    pass
             return (None, seq_running)
         x0, y0, w0, h0 = baseline
 
@@ -1431,10 +1422,8 @@ def _apply_crop_roi(core, crop_factor: float) -> Tuple[Optional[Tuple[int, int, 
         except Exception as e:
             logger.warning("STREAM_AF:could not restart sequence after " "ROI crop: %s", e)
             # Best-effort restore to full sensor and bail.
-            try:
+            with contextlib.suppress(Exception):
                 core.clear_roi()
-            except Exception:
-                pass
             return (None, seq_running)
 
     # 2026-07-13: read back what the adapter actually granted. Cameras
@@ -1759,15 +1748,11 @@ def _wait_via_busy(
                 break
             time.sleep(0.003)
         else:
-            try:
+            with contextlib.suppress(Exception):
                 core.wait_for_device(device)
-            except Exception:
-                pass
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             core.wait_for_device(device)
-        except Exception:
-            pass
 
     # Arrival verification when target_z is known.
     if target_z is not None:
@@ -1825,9 +1810,7 @@ def _scan_window_within_limits(
     z_end = z_center + half
     if z_low is not None and z_start < z_low:
         return False
-    if z_high is not None and z_end > z_high:
-        return False
-    return True
+    return not (z_high is not None and z_end > z_high)
 
 
 def _gaussian_peak(zs: List[float], ms: List[float]) -> Optional[Tuple[float, float, float]]:
@@ -1920,10 +1903,7 @@ def _gaussian_peak(zs: List[float], ms: List[float]) -> Optional[Tuple[float, fl
     predicted = gaussian(z_arr, A_fit, mu_fit, sigma_fit, C_fit)
     ss_res = float(np.sum((m_arr - predicted) ** 2))
     ss_tot = float(np.sum((m_arr - m_arr.mean()) ** 2))
-    if ss_tot < 1e-12:
-        r_squared = 0.0
-    else:
-        r_squared = max(0.0, 1.0 - ss_res / ss_tot)
+    r_squared = 0.0 if ss_tot < 1e-12 else max(0.0, 1.0 - ss_res / ss_tot)
     return mu_fit, r_squared, sigma_fit
 
 
@@ -2350,10 +2330,8 @@ def _run_streaming_scan(
     # thread launch for the bug this catches. Cheap; runs once per
     # scan and only logs a few lines.
     z_poll_stop.set()
-    try:
+    with contextlib.suppress(Exception):
         z_poll_thread.join(timeout=0.5)
-    except Exception:
-        pass
 
     # Client cancelled the scan. The Z-poll thread is now joined, so it
     # is safe to bail out -- skip the rapid-jump analysis and metric fit
@@ -2448,7 +2426,7 @@ def _run_streaming_scan(
         sustained_at_end = fraction_at_end > 0.50
         had_fast_interval = max_interval_velocity_um_s > velocity_um_s * 5.0
         # Kept for the legacy log message and the "weak" branch below
-        avg_velocity_high = observed_avg_velocity_um_s > velocity_um_s * 2.0
+        observed_avg_velocity_um_s > velocity_um_s * 2.0
         if reached_z_end_early and not (sustained_at_end and had_fast_interval):
             logger.debug(
                 "STREAM_AF:Z-poll glitch suppressed -- reached_z_end at "
@@ -2570,10 +2548,8 @@ def _run_streaming_scan(
                     except Exception:
                         int_results.append(f"{tv}!")
                 # Always restore original
-                try:
+                with contextlib.suppress(Exception):
                     core.set_property(focus_device, prop_name, cur)
-                except Exception:
-                    pass
                 logger.warning(
                     "STREAM_AF:property survey -- %s.%s = %r (allowed=[%s], "
                     "accepts 0.5? %s, integer probes: %s) "
@@ -2661,10 +2637,7 @@ def _run_streaming_scan(
     )
     for wall_ms, arr in raw_captures:
         try:
-            if img_nch <= 1:
-                img = arr.reshape(img_h, img_w)
-            else:
-                img = arr.reshape(img_h, img_w, img_nch)
+            img = arr.reshape(img_h, img_w) if img_nch <= 1 else arr.reshape(img_h, img_w, img_nch)
         except Exception:
             img = arr
         try:
@@ -3258,14 +3231,10 @@ def _attempt_one_scan(
                 )
         finally:
             if sequence_started_here:
-                try:
+                with contextlib.suppress(Exception):
                     core.stop_sequence_acquisition()
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(Exception):
                     core.clear_circular_buffer()
-                except Exception:
-                    pass
 
         # Diagnostic: read actual stage position immediately after the
         # scan loop returns. Compare to expected z_end. If the actual Z
@@ -3381,7 +3350,7 @@ def _attempt_one_scan(
         # the secondary is available. Existing s[0]/s[1]/s[2] consumers
         # still work.
         def _is_clean(s):
-            t, z, m = s[0], s[1], s[2]
+            _t, z, m = s[0], s[1], s[2]
             return z == z and m == m and math.isfinite(z) and math.isfinite(m)
 
         clean = [s for s in samples if _is_clean(s)]
@@ -4585,10 +4554,8 @@ def handle_abort_af(conn, client, hardware, settings, **kwargs):
     else:
         _get_af_abort_event(ip).set()
         logger.warning("ABORTAF:streaming autofocus cancellation requested by %s", addr)
-    try:
+    with contextlib.suppress(Exception):
         conn.sendall(b"ACK")
-    except Exception:
-        pass
 
 
 # Every flag a STRMAFZ request may carry. parse_flags ends each value at the next flag in
@@ -4632,10 +4599,8 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
         message = read_message_string(conn)
     except Exception as e:
         logger.error("STREAM_AF:failed to read payload from %s: %s", addr, e)
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(f"FAILED:payload-read-error: {e}".encode())
-        except Exception:
-            pass
         return
 
     # One stage. If an acquisition thread is still entitled to it -- including one the
@@ -4773,10 +4738,8 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
             logger.warning("STREAM_AF:ignoring non-numeric --crop-factor: %r", crop_factor_str)
 
     if not yaml_path:
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(b"FAILED:missing --yaml")
-        except Exception:
-            pass
         return
 
     # Dump mode: when --dump is set (any truthy string), the streaming
@@ -6408,10 +6371,8 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
         # Drain pending dumps so a follow-up Test click doesn't see
         # leftover futures from a crashed run.
         _drain_pending_dumps()
-        try:
+        with contextlib.suppress(Exception):
             conn.sendall(f"FAILED:{e}".encode())
-        except Exception:
-            pass
     finally:
         # Safety restore: speed property. We intentionally do NOT
         # restore Z in the success path because we want to leave the

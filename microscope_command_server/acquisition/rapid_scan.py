@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 import numpy as np
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def acquire_rapid_scan(
     # works for any camera type and the new GETBIN/SETBIN socket commands
     # see consistent state.
     core = hardware.core
-    camera_device = core.get_camera_device()
+    core.get_camera_device()
     camera = hardware.camera
     original_binning = None
     if binning > 1:
@@ -320,10 +321,8 @@ def acquire_rapid_scan(
             hardware.stage.move_xy(row_x_start, row_y)
 
             # Flush stale frames
-            try:
+            with contextlib.suppress(Exception):
                 core.clear_circular_buffer()
-            except Exception:
-                pass
             time.sleep(0.02)
 
             # Fire non-blocking move across the row
@@ -394,7 +393,7 @@ def acquire_rapid_scan(
             else:
                 motion_duration_ms = (time.perf_counter() - t_move_fired) * 1000.0
 
-            row_elapsed_ms = (time.perf_counter() - t_move_fired) * 1000.0
+            (time.perf_counter() - t_move_fired) * 1000.0
 
             # ---- Filter: only keep frames captured DURING motion ----
             # Frames after stage_idle are stationary duplicates.
@@ -405,10 +404,7 @@ def acquire_rapid_scan(
             # ---- Interpolate XY from timestamps ----
             saved_this_row = 0
             for wall_ms, arr in in_motion:
-                if motion_duration_ms > 0:
-                    progress = min(wall_ms / motion_duration_ms, 1.0)
-                else:
-                    progress = 1.0
+                progress = min(wall_ms / motion_duration_ms, 1.0) if motion_duration_ms > 0 else 1.0
 
                 interp_x = row_x_start + (row_x_end - row_x_start) * progress
                 interp_y = row_y
@@ -444,14 +440,10 @@ def acquire_rapid_scan(
 
     finally:
         # Stop continuous acquisition
-        try:
+        with contextlib.suppress(Exception):
             core.stop_sequence_acquisition()
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             core.clear_circular_buffer()
-        except Exception:
-            pass
         logger.info("Stopped continuous acquisition")
 
         # Restore camera binning

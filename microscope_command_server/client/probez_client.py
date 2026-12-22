@@ -30,6 +30,7 @@ import sys
 import time
 
 from microscope_command_server.server.protocol import ExtendedCommand, TCP_PORT
+import contextlib
 
 
 def _send_config(sock: socket.socket, config_path: str) -> bool:
@@ -124,10 +125,8 @@ def main():
 
         ok = _send_probez(sock)
 
-        try:
+        with contextlib.suppress(Exception):
             sock.sendall(ExtendedCommand.DISCONNECT)
-        except Exception:
-            pass
 
     return 0 if ok else 1
 

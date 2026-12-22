@@ -43,7 +43,7 @@ def handle_wbcalibr(conn, client, hardware, settings, **kwargs):
     Response: SUCCESS:<status>|<path>|<exposures>|<gains>
               or FAILED:<reason>
     """
-    config_manager = kwargs.get("config_manager")
+    kwargs.get("config_manager")
     addr = client if isinstance(client, tuple) else getattr(client, "addr", client)
     logger.info("Client %s requested white balance calibration", addr)
 
@@ -460,16 +460,16 @@ def handle_wbsimple(conn, client, hardware, settings, **kwargs):
 
                     # Run simple calibration at uncrossed (90 deg) first
                     output_path = Path(params["output_folder_path"])
-                    calib_kwargs = dict(
-                        target=params.get("target_intensity", 180.0),
-                        tolerance=params.get("tolerance", 5.0),
-                        output_path=output_path,
-                        gain_threshold_ratio=params.get("gain_threshold"),
-                        max_iterations=params.get("max_iterations"),
-                        calibrate_black_level=params.get("calibrate_black_level"),
-                        base_gain=params.get("base_gain"),
-                        gain_analog_rb_max=params.get("gain_analog_rb_max"),
-                    )
+                    calib_kwargs = {
+                        "target": params.get("target_intensity", 180.0),
+                        "tolerance": params.get("tolerance", 5.0),
+                        "output_path": output_path,
+                        "gain_threshold_ratio": params.get("gain_threshold"),
+                        "max_iterations": params.get("max_iterations"),
+                        "calibrate_black_level": params.get("calibrate_black_level"),
+                        "base_gain": params.get("base_gain"),
+                        "gain_analog_rb_max": params.get("gain_analog_rb_max"),
+                    }
 
                     # Rotate to uncrossed (90 deg) for first calibration
                     if hasattr(hardware, "set_psg_ticks"):
@@ -1096,7 +1096,7 @@ def handle_wbppm(conn, client, hardware, settings, **kwargs):
                         # Get objective/detector from command params (preferred) or hardware.settings (fallback)
                         wb_objective = params.get("objective")
                         wb_detector = params.get("detector")
-                        if not wb_objective or not wb_detector:
+                        if not wb_objective or not wb_detector:  # noqa: SIM102
                             if hasattr(hardware, "settings") and hardware.settings:
                                 wb_objective = (
                                     wb_objective

@@ -62,6 +62,7 @@ from microscope_imageprocessing.correction.background import BackgroundCorrectio
 from microscope_command_server.acquisition.timepoint_scheduler import TimepointScheduler
 import shlex
 from concurrent.futures import ThreadPoolExecutor, Future
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -1042,11 +1043,11 @@ def get_interpolated_calibration_for_angle(
         if angle > 0:
             # Positive angles: interpolate between crossed (0) and positive (7)
             low_name, high_name = "crossed", "positive"
-            low_angle, high_angle = 0.0, 7.0
+            _low_angle, _high_angle = 0.0, 7.0
         else:
             # Negative angles: interpolate between crossed (0) and negative (-7)
             low_name, high_name = "crossed", "negative"
-            low_angle, high_angle = 0.0, -7.0
+            _low_angle, _high_angle = 0.0, -7.0
 
         low_cal = angles_cal.get(low_name)
         high_cal = angles_cal.get(high_name)
@@ -1665,12 +1666,10 @@ def write_acquisition_metadata(
 
         # --- Saturation summary ---
         sat_section = {}
-        try:
+        with contextlib.suppress(Exception):
             sat_section = {
                 "summary": sat_monitor.get_summary_string(),
             }
-        except Exception:
-            pass
 
         # --- Software versions ---
         versions = {}
@@ -1952,7 +1951,7 @@ def autofocus_with_manual_fallback(
                     side,
                 )
             return result
-        elif isinstance(result, dict) and result.get("success") == False:
+        elif isinstance(result, dict) and not result.get("success"):
             # Autofocus failed with primary metric
             logger.warning(
                 f"Autofocus failed (attempt {attempt + 1}/{max_retries}): {result['message']}"
@@ -3993,10 +3992,8 @@ def _cleanup_acquisition(ctx: AcquisitionContext) -> None:
 
     # Close NDJSON stream if still open (error path)
     if ctx.tile_measurements_stream is not None:
-        try:
+        with contextlib.suppress(Exception):
             ctx.tile_measurements_stream.close()
-        except Exception:
-            pass
         ctx.tile_measurements_stream = None
     AF_EVENTS.detach_file()
 
@@ -4042,7 +4039,10 @@ def _initialize_loop_infrastructure(ctx: AcquisitionContext) -> None:
     # Open NDJSON stream for live Java-side tile updates.
     tile_measurements_ndjson_path = ctx.output_path / "tile_measurements.ndjson"
     try:
-        ctx.tile_measurements_stream = open(tile_measurements_ndjson_path, "w", encoding="utf-8")
+        # Kept open for the whole run and closed at cleanup.
+        ctx.tile_measurements_stream = open(  # noqa: SIM115
+            tile_measurements_ndjson_path, "w", encoding="utf-8"
+        )
         logger.info("Streaming per-tile measurements to %s", tile_measurements_ndjson_path)
     except Exception as e:
         logger.warning("Could not open tile measurements NDJSON stream: %s", e)
@@ -5148,7 +5148,7 @@ def _configure_autofocus(ctx: AcquisitionContext) -> None:
             current_modality_lower = current_modality.lower()
             best_match = None
             best_len = 0
-            for mod_key in modality_bindings.keys():
+            for mod_key in modality_bindings:
                 mod_key_str = str(mod_key).lower()
                 if current_modality_lower.startswith(mod_key_str) and len(mod_key_str) > best_len:
                     best_match = mod_key
@@ -11485,7 +11485,7 @@ def simple_background_collection(
                                 modality_profiles = ip_data.get("imaging_profiles", {}).get(
                                     modality, {}
                                 )
-                                for obj_name in modality_profiles.keys():
+                                for obj_name in modality_profiles:
                                     # Match magnification in objective name (e.g., "20X" in "LOCI_OBJECTIVE_OLYMPUS_20X_POL_001")
                                     if magnification.upper().replace("X", "") in obj_name.upper():
                                         objective = obj_name
@@ -11944,7 +11944,7 @@ def simple_background_collection(
                             # would be noise. The 2026-04-27 silent-first-
                             # detector incident produced exactly this dim
                             # pattern and would have been caught here.
-                            if _modality_expects_uniform_brightness(modality):
+                            if _modality_expects_uniform_brightness(modality):  # noqa: SIM102
                                 if image.dtype == np.uint8:
                                     median = float(np.median(image))
                                     # 20/255 ~= 8% of full scale; well below any
