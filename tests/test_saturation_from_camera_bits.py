@@ -164,3 +164,53 @@ def test_a_complete_reference_warns_about_nothing(caplog):
     with caplog.at_level(logging.INFO):
         camera_checks.update_saturation_reference(hardware(), SETTINGS, logging.getLogger("t"))
     assert _warnings(caplog) == []
+
+
+class CountingCore(Core):
+    def __init__(self):
+        super().__init__(16, "Mono12p")
+        self.property_listings = 0
+
+    def get_device_property_names(self, camera):
+        self.property_listings += 1
+        return super().get_device_property_names(camera)
+
+
+def _config_step(hw, settings):
+    from microscope_command_server.server.handlers.system import apply_active_detector
+
+    manager = SimpleNamespace(active_detector=None)
+    return apply_active_detector(manager, hw, settings)
+
+
+def test_one_config_sets_and_warns_about_the_reference_once(caplog):
+    import inspect
+
+    from microscope_command_server.server.handlers import system
+
+    # The detector step is the one place a CONFIG sets the reference.
+    assert "_update_saturation(" not in inspect.getsource(system.handle_config)
+    hw = hardware()
+    hw._active_detector_id, hw._camera_name = "DET", "Cam"
+    with caplog.at_level(logging.INFO):
+        _config_step(hw, {})
+    assert len([w for w in _warnings(caplog) if "will be skipped" in w]) == 1
+    assert len([r for r in caplog.records if "Saturation reference:" in r.getMessage()]) == 1
+
+
+def test_a_repeated_config_for_the_same_camera_does_not_list_its_properties_again():
+    # Auxiliary connections re-send CONFIG on every reconnect; listing every camera property
+    # while a sequence acquisition streams has timed the client out before (OWS3, 2026-04-09).
+    hw = hardware()
+    hw.core = CountingCore()
+    hw._active_detector_id, hw._camera_name = "DET", "Cam"
+    _config_step(hw, SETTINGS)
+    assert hw.core.property_listings == 1
+    _config_step(hw, SETTINGS)
+    _config_step(hw, {"saturation": {"near_full_scale_fraction": 0.9}})
+    assert hw.core.property_listings == 1
+    assert saturation.significant_bits() == 12
+    assert saturation.near_saturation_level(clipped_12_bit()) == pytest.approx(0.9 * 4095)
+    hw._active_detector_id = "OTHER"
+    _config_step(hw, SETTINGS)
+    assert hw.core.property_listings == 2

@@ -152,7 +152,7 @@ def camera_snapshot(hardware) -> Tuple[Dict[str, object], Dict[str, str]]:
     return summary, properties
 
 
-def update_saturation_reference(hardware, settings, log=None) -> Optional[int]:
+def update_saturation_reference(hardware, settings, log=None, known_bits=None) -> Optional[int]:
     """Tell the saturation checks what the active camera delivers and what the config asks.
 
     Sets microscope_imageprocessing.saturation's reference: the significant bits of the
@@ -165,6 +165,8 @@ def update_saturation_reference(hardware, settings, log=None) -> Optional[int]:
         hardware: the microscope hardware (camera and core).
         settings: the loaded microscope configuration, or None.
         log: logger for the one line saying what was recorded; None is quiet.
+        known_bits: significant bits already read from this camera. When given the camera
+            is not asked again (listing its properties is slow while a sequence streams).
 
     Returns:
         The significant bits recorded, or None when they could not be determined.
@@ -173,10 +175,12 @@ def update_saturation_reference(hardware, settings, log=None) -> Optional[int]:
 
     bits = None
     source = "not reported by the camera"
+    if known_bits is not None:
+        bits, source = known_bits, "kept from the last read of this camera"
     camera = getattr(hardware, "camera", None)
     rescales = getattr(camera, "delivers_full_16_bit", None)
     try:
-        if callable(rescales) and rescales():
+        if bits is None and callable(rescales) and rescales():
             bits, source = 16, "frames are rescaled to full 16-bit"
     except Exception as exc:
         logger.debug("Could not ask the camera whether it rescales its frames: %s", exc)

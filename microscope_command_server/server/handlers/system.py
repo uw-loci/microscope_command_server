@@ -57,14 +57,32 @@ def handle_shutdown(conn, client, hardware, settings, **kwargs):
     return "SHUTDOWN"
 
 
+# The detector whose bit depth the saturation reference holds, so a repeated CONFIG for the
+# same camera does not list the camera's properties again.
+_saturation_detector = {"id": None}
+
+
 def _update_saturation(hardware, settings) -> None:
-    """Refresh the saturation reference after the configuration changed; never fatal."""
+    """Refresh the saturation reference after the configuration changed; never fatal.
+
+    The camera is asked for its bit depth only when the active detector changed or no bit
+    depth is on record; otherwise the recorded one is kept and only the configured fractions
+    are re-read.
+    """
     try:
+        from microscope_imageprocessing.saturation import significant_bits
+
         from microscope_command_server.calibration.camera_checks import (
             update_saturation_reference,
         )
 
-        update_saturation_reference(hardware, settings, logger)
+        detector = getattr(hardware, "_active_detector_id", None)
+        recorded = significant_bits()
+        same_camera = recorded is not None and _saturation_detector["id"] == detector
+        update_saturation_reference(
+            hardware, settings, logger, known_bits=recorded if same_camera else None
+        )
+        _saturation_detector["id"] = detector
     except Exception as exc:
         logger.warning("Could not set the saturation reference: %s", exc)
 
@@ -291,7 +309,6 @@ def handle_config(conn, client, hardware, settings, **kwargs):
         # can exceed the client's 5s read timeout and corrupt both
         # connections (see OWS3 incident 2026-04-09).
         hardware.settings = new_settings
-        _update_saturation(hardware, new_settings)
         path_changed = current_active_config_path != config_path
         if path_changed:
             logger.info(
