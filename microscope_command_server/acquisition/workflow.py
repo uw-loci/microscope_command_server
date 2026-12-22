@@ -1589,8 +1589,6 @@ def write_acquisition_metadata(
                 "order": params.get("t_order") or "region",
             }
 
-        # Processing pipeline
-        acq_params["processing_pipeline"] = params.get("processing_pipeline")
         acq_params["save_raw"] = params.get("save_raw", False)
 
         # --- Autofocus config ---
@@ -2785,7 +2783,7 @@ def parse_acquisition_message(message: str) -> dict:
                 params["save_raw"] = parts[i + 1].lower() == "true"
                 i += 2
             elif parts[i] == "--processing" and i + 1 < len(parts):
-                params["processing_pipeline"] = parts[i + 1]
+                # Sent by older clients; names a pipeline nothing ever ran. Read past its value.
                 i += 2
             elif parts[i] == "--hint-z" and i + 1 < len(parts):
                 params["hint_z"] = float(parts[i + 1])
