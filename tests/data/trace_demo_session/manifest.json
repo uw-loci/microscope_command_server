@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "start_time": "2026-11-26T15:39:06",
+  "start_time": "2026-12-21T22:29:32",
   "streams": [
     "hardware.jsonl",
     "socket.jsonl"
@@ -100,12 +100,12 @@
     "OS": "Linux 6.6.87.2-microsoft-standard-WSL2 (x86_64)"
   },
   "git": {
-    "Microscope Command Server": "2425d46 (2026-11-22 00:38:48 -0600)",
-    "Microscope Control": "0bf6357 (2026-11-22 00:38:34 -0600)",
-    "Microscope Image Processing": "90eb71d (2026-11-22 00:38:16 -0600)",
+    "Microscope Command Server": "6910e91 (2026-12-21 22:13:33 -0600)",
+    "Microscope Control": "3da44aa (2026-12-21 22:21:43 -0600)",
+    "Microscope Image Processing": "372bda2 (2026-12-21 22:18:30 -0600)",
     "PPM Library": "unknown (module not found)",
-    "PolScope Library": "ba04d16 (2026-11-22 00:38:32 -0600)"
+    "PolScope Library": "9d6501c (2026-12-17 20:57:59 -0600)"
   },
-  "end_time": "2026-11-26T15:39:09",
-  "duration_s": 2.544
+  "end_time": "2026-12-21T22:29:34",
+  "duration_s": 2.463
 }

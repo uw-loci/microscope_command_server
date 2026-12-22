@@ -8,10 +8,22 @@ import logging
 from pathlib import Path
 
 import numpy as np
+import pytest
+from microscope_imageprocessing.saturation import (
+    clear_saturation_reference,
+    set_saturation_reference,
+)
 
 from microscope_command_server.acquisition import workflow as wf
 
 SOURCE = Path(wf.__file__).read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def clean_reference():
+    clear_saturation_reference()
+    yield
+    clear_saturation_reference()
 
 
 def _frame(saturated_fraction):
@@ -22,6 +34,8 @@ def _frame(saturated_fraction):
 
 def test_saturated_states_are_in_the_summary(caplog):
     log = logging.getLogger("sat")
+    # The frames are full 16-bit; the limit is 98 % of the camera's full scale.
+    set_saturation_reference(significant_bits=16, near_full_scale_fraction=0.98)
     monitor = wf.SaturationMonitor([], logger=log)
     for tile in range(3):
         for state in ("State0", "State4"):

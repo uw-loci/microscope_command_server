@@ -1850,6 +1850,31 @@ matching microscope_control version.
 The end-of-run saturation summary counts channel and single-image frames as well as polarizer
 angles (`SaturationMonitor.record_channel`; `tests/test_saturation_summary_channels.py`).
 
+### Saturation limits come from the camera's bit depth and the configuration
+
+A pixel counts as saturated at a fraction of the camera's real full scale, not at a fixed
+number chosen from the image's dtype. A 12-bit camera in 16-bit pixels clips at 4095, which
+the old limits (64000 and 65000 "for uint16") could never reach, so a clipped frame passed
+the tile saturation warning, the streaming-autofocus pre-flight and the autofocus channel
+choice. The full scale is `2**bits - 1`, where `bits` is the smaller of Micro-Manager's image
+bit depth and the number in the camera's pixel format name (`Mono12p` gives 12); it is 16 for
+a camera whose frames the server debayers (they are rescaled to 0-65535) and 8 for any 8-bit
+image. The fractions are in the microscope configuration:
+
+```yaml
+saturation:
+  near_full_scale_fraction: 0.98     # tile, background and calibration saturation warnings,
+                                     # streaming autofocus pre-flight
+  autofocus_channel_fraction: 0.96   # a channel with a mean above this is not scored
+```
+
+The server records both when a configuration is loaded and at the start of every acquisition
+and background collection (log line `Saturation reference: ...`). When the camera does not
+report its bit depth, or a fraction is missing from the configuration, the checks that need it
+are skipped and one WARNING names what is missing; an acquisition is never refused for it and
+no limit is guessed. The underexposure flag in the tile measurements uses the same bit depth
+and is not set when it is unknown.
+
 ### Refused while an acquisition is running
 
 The focus stage has one owner at a time. While any client's acquisition is in state

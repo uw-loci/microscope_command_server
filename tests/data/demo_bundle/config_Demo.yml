@@ -35,6 +35,12 @@
 # previous-<date> folder beside this one and the new bundle is written.
 # Delete the qpsc-demo-microscope folder to get a fresh copy at any time.
 
+# Fractions of the camera's full scale used by the saturation checks. Not measured: they
+# are the limits the code applied to 8-bit images until 2026-12 (250/255 and 245/255).
+saturation:
+  near_full_scale_fraction: 0.98
+  autofocus_channel_fraction: 0.96
+
 microscope:
   name: Demo
   type: Multimodal

@@ -40,6 +40,8 @@ from microscope_command_server.acquisition.z_reference import (
 )
 from microscope_control.hardware.pycromanager import PycromanagerHardware
 from microscope_control.autofocus.core import AutofocusUtils
+from microscope_imageprocessing.saturation import near_saturation_level
+from microscope_imageprocessing.saturation import significant_bits as camera_significant_bits
 from microscope_command_server.acquisition.flatfield import (
     FlatfieldCorrector,
     RAW_TILES_WARNING,
@@ -48,7 +50,10 @@ from microscope_command_server.acquisition.flatfield import (
     refuse_unavailable_background_method,
 )
 from microscope_command_server.acquisition.tiles import TileConfigUtils
-from microscope_command_server.calibration.camera_checks import confirm_exposure
+from microscope_command_server.calibration.camera_checks import (
+    confirm_exposure,
+    update_saturation_reference,
+)
 from microscope_command_server.modality import get_config as get_modality_config
 from microscope_command_server.server.af_events import AF_EVENTS
 from microscope_command_server.server.protocol import END_MARKER
@@ -186,8 +191,9 @@ def _stats_underexposed(stats: dict, modality: str) -> bool:
 
     Uses the strict 60/255 threshold for modalities that expect every tile
     to fill the dynamic range (PPM, brightfield) and the relaxed 30/255
-    threshold otherwise. Detects the data range from p99 magnitude (>4096
-    = uint16, scaled to 16-bit max).
+    threshold otherwise, scaled to the full scale of the images the camera delivers
+    (microscope_imageprocessing.saturation). False when that is not known: a tile is not
+    called underexposed on a guessed range.
     """
     if not stats:
         return False
@@ -196,32 +202,32 @@ def _stats_underexposed(stats: dict, modality: str) -> bool:
     if not p99_keys:
         return False
     p99_min = min(stats[k] for k in p99_keys)
-    # Scale threshold to data range
-    is_uint16 = p99_min > 4096 or any(stats[k] > 4096 for k in p99_keys)
+    bits = camera_significant_bits()
+    if bits is None:
+        return False
     if _modality_expects_uniform_brightness(modality):
         ratio = _UNDEREXPOSED_P99_RATIO_UNIFORM
     else:
         ratio = _UNDEREXPOSED_P99_RATIO_SPARSE
-    threshold = ratio * (65535 if is_uint16 else 255)
+    threshold = ratio * ((1 << bits) - 1)
     return p99_min < threshold
 
 
-def _saturation_threshold(image) -> int:
-    """Derive near-saturation threshold from image dtype.
+def _saturation_threshold(image) -> Optional[float]:
+    """Pixel value at or above which a pixel counts as saturated, or None when unknown.
 
-    Returns a value just below the dtype maximum to catch near-saturation
-    where the channel mean is pulled down by a few non-clipped pixels.
+    saturation.near_full_scale_fraction of the camera's full scale, just below the maximum
+    so near-saturation is caught where a few non-clipped pixels pull the channel mean down.
+    None when the camera's bit depth or the configured fraction is not known.
     """
-    if image.dtype == np.uint16:
-        return 64000
-    return 250  # uint8
+    return near_saturation_level(image)
 
 
 def _check_saturation(image, angle_name, log, threshold_pct=1.0):
     """Check per-channel saturation and warn if above threshold.
 
-    Supports both RGB (H,W,3) and monochrome (H,W) images with
-    dtype-aware saturation thresholds (250 for uint8, 64000 for uint16).
+    Supports both RGB (H,W,3) and monochrome (H,W) images. The limit is
+    saturation.near_full_scale_fraction of the camera's full scale.
 
     Args:
         image: Image array (H,W) for monochrome or (H,W,3) for RGB, or None
@@ -233,11 +239,13 @@ def _check_saturation(image, angle_name, log, threshold_pct=1.0):
         Dict with per-channel saturation percentages.
         RGB: {'R': float, 'G': float, 'B': float}
         Mono: {'Gray': float}
-        None if the image is invalid.
+        None if the image is invalid, or the limit is not known (the check is skipped).
     """
     if image is None:
         return None
     sat_thresh = _saturation_threshold(image)
+    if sat_thresh is None:
+        return None
     total_px = image.shape[0] * image.shape[1]
     result = {}
 
@@ -4102,6 +4110,7 @@ def _prepare_acquisition(
     loci_resources = config_manager.load_config_file(loci_rsc_file)
     ppm_settings.update(loci_resources)
     hardware.settings = ppm_settings
+    update_saturation_reference(hardware, ppm_settings, logger)
 
     # SAFETY WARNING: Check if ACQUIRE yaml differs from CONFIG
     if connection_config_path:
@@ -11385,6 +11394,7 @@ def simple_background_collection(
             )
 
         hardware.settings = settings
+        update_saturation_reference(hardware, settings, logger)
 
         # Re-initialize microscope-specific methods with updated settings
         # This is critical for PPM rotation to work correctly
@@ -12229,6 +12239,7 @@ def polarizer_calibration_workflow(
             logger.warning(f"LOCI resources file not found: {loci_rsc_file}")
 
         hardware.settings = settings
+        update_saturation_reference(hardware, settings, logger)
 
         # Re-initialize microscope-specific methods
         if hasattr(hardware, "_initialize_microscope_methods"):

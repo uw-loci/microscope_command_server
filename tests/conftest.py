@@ -146,3 +146,13 @@ def sample_acquisition_params():
         "tile_width_um": 664.0,
         "tile_height_um": 558.0,
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_saturation_reference_left_over():
+    """Each test starts with no camera on record for the saturation checks, and leaves none."""
+    from microscope_imageprocessing.saturation import clear_saturation_reference
+
+    clear_saturation_reference()
+    yield
+    clear_saturation_reference()

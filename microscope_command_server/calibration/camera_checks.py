@@ -152,6 +152,61 @@ def camera_snapshot(hardware) -> Tuple[Dict[str, object], Dict[str, str]]:
     return summary, properties
 
 
+def update_saturation_reference(hardware, settings, log=None) -> Optional[int]:
+    """Tell the saturation checks what the active camera delivers and what the config asks.
+
+    Sets microscope_imageprocessing.saturation's reference: the significant bits of the
+    delivered images (16 when the camera class rescales its frames to full 16-bit, else the
+    camera's own, from camera_snapshot) and the two fractions under ``saturation`` in the
+    microscope configuration. Anything not known is recorded as unknown, and the checks that
+    need it are skipped.
+
+    Args:
+        hardware: the microscope hardware (camera and core).
+        settings: the loaded microscope configuration, or None.
+        log: logger for the one line saying what was recorded; None is quiet.
+
+    Returns:
+        The significant bits recorded, or None when they could not be determined.
+    """
+    from microscope_imageprocessing.saturation import set_saturation_reference
+
+    bits = None
+    source = "not reported by the camera"
+    camera = getattr(hardware, "camera", None)
+    rescales = getattr(camera, "delivers_full_16_bit", None)
+    try:
+        if callable(rescales) and rescales():
+            bits, source = 16, "frames are rescaled to full 16-bit"
+    except Exception as exc:
+        logger.debug("Could not ask the camera whether it rescales its frames: %s", exc)
+    if bits is None:
+        summary, _ = camera_snapshot(hardware)
+        found = summary.get("significant_bits")
+        if isinstance(found, int) and not isinstance(found, bool) and found > 0:
+            bits, source = found, f"camera pixel format {summary.get('pixel_type', '?')}"
+    section = (settings or {}).get("saturation") or {}
+    if not isinstance(section, dict):
+        section = {}
+    near = section.get("near_full_scale_fraction")
+    autofocus = section.get("autofocus_channel_fraction")
+    set_saturation_reference(
+        significant_bits=bits,
+        near_full_scale_fraction=near,
+        autofocus_channel_fraction=autofocus,
+    )
+    if log is not None:
+        log.info(
+            "Saturation reference: %s significant bits (%s); near_full_scale_fraction=%s, "
+            "autofocus_channel_fraction=%s",
+            bits if bits is not None else "unknown",
+            source,
+            near if near is not None else "not set",
+            autofocus if autofocus is not None else "not set",
+        )
+    return bits
+
+
 def significant_bits(bit_depth: Optional[int], pixel_type: Optional[str]) -> Optional[int]:
     """How many bits of each pixel carry data: the smaller of Micro-Manager's bit depth
     and the number in the pixel format's name (``Mono12p`` -> 12, ``Mono16`` -> 16).

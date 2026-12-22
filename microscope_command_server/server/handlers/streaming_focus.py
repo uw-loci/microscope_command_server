@@ -122,6 +122,9 @@ import numpy as np
 from microscope_command_server.server.af_events import AF_EVENTS
 from microscope_command_server.server.focus_geometry import build_z_from_poll
 from microscope_command_server.server.handlers.busy import acquisition_in_progress, busy_reply
+from microscope_imageprocessing.saturation import near_saturation_level
+from microscope_imageprocessing.saturation import significant_bits as camera_significant_bits
+from microscope_command_server.calibration.camera_checks import update_saturation_reference
 from microscope_command_server.server.focus_peaks import (
     secondary_trend,
     first_prominent_peaks_in_scan_order,
@@ -1019,14 +1022,16 @@ def _focus_metric(
 
 
 def _saturation_fraction(img) -> float:
-    """Fraction of pixels at/near the dtype maximum."""
+    """Fraction of pixels at or above saturation.near_full_scale_fraction of full scale.
+
+    0.0 when the camera's bit depth or the fraction is not known (the check is skipped).
+    """
     if img is None:
         return 0.0
     a = np.asarray(img)
-    if a.dtype == np.uint16:
-        threshold = 65000
-    else:
-        threshold = 250
+    threshold = near_saturation_level(a)
+    if threshold is None:
+        return 0.0
     if a.ndim == 3:
         a = a[..., 1] if a.shape[-1] >= 2 else a[..., 0]
     sat = (a >= threshold).sum()
@@ -5244,6 +5249,9 @@ def _handle_streaming_focus(conn, client, hardware, settings, **kwargs):
             preflight_img = _snap_image_as_numpy(core)
             logger.info("STREAM_AF:pre-flight frame via snap_image")
 
+        if camera_significant_bits() is None:
+            # Not set yet by a CONFIG or an acquisition on this server: ask the camera now.
+            update_saturation_reference(hardware, getattr(hardware, "settings", None), logger)
         sat_frac = _saturation_fraction(preflight_img)
         logger.info(
             "STREAM_AF:pre-flight saturation fraction = %.3f (threshold %.2f)",

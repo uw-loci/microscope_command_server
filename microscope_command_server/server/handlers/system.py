@@ -57,6 +57,18 @@ def handle_shutdown(conn, client, hardware, settings, **kwargs):
     return "SHUTDOWN"
 
 
+def _update_saturation(hardware, settings) -> None:
+    """Refresh the saturation reference after the configuration changed; never fatal."""
+    try:
+        from microscope_command_server.calibration.camera_checks import (
+            update_saturation_reference,
+        )
+
+        update_saturation_reference(hardware, settings, logger)
+    except Exception as exc:
+        logger.warning("Could not set the saturation reference: %s", exc)
+
+
 def handle_config(conn, client, hardware, settings, **kwargs):
     """Handle CONFIG command -- connection setup and config loading.
 
@@ -279,6 +291,7 @@ def handle_config(conn, client, hardware, settings, **kwargs):
         # can exceed the client's 5s read timeout and corrupt both
         # connections (see OWS3 incident 2026-04-09).
         hardware.settings = new_settings
+        _update_saturation(hardware, new_settings)
         path_changed = current_active_config_path != config_path
         if path_changed:
             logger.info(
@@ -364,6 +377,7 @@ def apply_active_detector(config_manager, hardware, raw_settings):
     config_manager.active_detector = detector
     merged = apply_detector_overlay(raw_settings, detector)
     hardware.settings = merged
+    _update_saturation(hardware, merged)
     overlaid = merged != raw_settings
     logger.info(
         "CONFIG: active camera %s (detector %s); %s",
@@ -419,6 +433,7 @@ def handle_reconfig(conn, client, hardware, settings, **kwargs):
         # 1. Re-read the main config YAML
         new_settings = config_manager.load_config_file(config_path)
         hardware.settings = new_settings
+        _update_saturation(hardware, new_settings)
         logger.info("RECONFIG: Reloaded %s", config_path)
 
         # 2. Re-read imageprocessing YAML (calibration results live here)
