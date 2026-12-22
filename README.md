@@ -2504,8 +2504,9 @@ z_band:
   slide_tilt_um_per_mm: 3.0         # usual (RMS) slide tilt along each stage axis
 ```
 
-Each value must be a non-negative number, and `min_prediction_error_um` above zero. Without the section, or with a value missing or
-negative, the band is off for the run and the log says why.
+Each value must be a non-negative number, and `min_prediction_error_um` must be above zero.
+Without the section, or with a value missing or negative, the band is off for the run and the
+log says why.
 
 ### Example: Validating and using approach-from-safe-Z
 
