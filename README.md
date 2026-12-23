@@ -1977,7 +1977,16 @@ change". Replies:
 - `FAILED:busy: ...`: an acquisition is running.
 
 After a completed change (not while waiting for a confirmation), `objective_in_use` in the
-server's settings names the new objective. A `RECONFG`
+server's settings names the new objective.
+
+After a completed change (`SUCCESS` with status `changed`, also through MMPRESET) the server
+applies the profile for the modality of the active profile (the last one applied), the new
+objective and the active camera: the lamp, the light path presets and the camera, with the PMT
+and shutter protection first. It never moves Z or F (`mode_positions` are skipped) and does not
+send a profile preset whose Micro-Manager settings would turn the turret. With no active profile,
+or none configured for that combination, nothing is applied and the lamp stays as it was. The JSON
+says what happened in `profile_applied` (the profile key, or null) and `profile_message`; a
+profile that fails does not undo the change. A `RECONFG`
 reloads the YAML and clears it. `STRMAFZ` uses it when it has to infer the objective from the camera
 pixel size and two or more objectives share that pixel size (for example a water and an oil 40x).
 If `objective_in_use` is not set, or does not name one of those objectives, the objective is left

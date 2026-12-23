@@ -270,3 +270,33 @@ def test_nothing_is_recorded_while_waiting_for_the_person():
     hw = make_hardware(without_retract_z(), core)
     call(hw, "--objective 0.75NA_AIR_20x --pause-for-medium")
     assert "objective_in_use" not in hw.settings
+
+
+@needs_ows3
+def test_the_reply_says_which_profile_was_applied_after_the_change():
+    core = FakeCore()
+    hw = make_hardware(ows3_with_test_values(), core)
+    hw._active_profile = "Brightfield_10x"
+    hw._active_detector_id = "HAMAMATSU_DCAM_01"
+    applied = []
+    hw.apply_mode_setup = lambda key, **kw: applied.append((key, kw)) or {
+        "profile": key,
+        "skipped_presets": [],
+        "stage_moved": False,
+    }
+    body = json.loads(call(hw, "--objective 0.75NA_AIR_20x")[len("SUCCESS:") :])
+    assert body["profile_applied"] == "Brightfield_20x"
+    assert applied == [("Brightfield_20x", {"move_stage": False, "turret": ("Nosepiece", "Label")})]
+    assert "Z was not moved by it" in body["profile_message"]
+
+
+@needs_ows3
+def test_with_no_active_profile_the_reply_says_the_lamp_was_left_alone():
+    core = FakeCore()
+    body = json.loads(
+        call(make_hardware(ows3_with_test_values(), core), "--objective 0.75NA_AIR_20x")[
+            len("SUCCESS:") :
+        ]
+    )
+    assert body["profile_applied"] is None
+    assert "No acquisition profile is active" in body["profile_message"]

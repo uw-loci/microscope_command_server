@@ -82,44 +82,19 @@ def preset_objective(settings, group: str, preset: str):
     return None, None
 
 
-def preset_settings(core, group: str, preset: str):
-    """The (device, property, value) settings of a preset, or None when they cannot be read."""
-    try:
-        data = core.get_config_data(group, preset)
-        out = []
-        for i in range(int(data.size())):
-            setting = data.get_setting(i)
-            out.append(
-                (
-                    str(setting.get_device_label()),
-                    str(setting.get_property_name()),
-                    str(setting.get_property_value()),
-                )
-            )
-        return out
-    except Exception as exc:
-        logger.info("MMPRESET: settings of [%s] '%s' not readable: %s", group, preset, exc)
-        return None
-
-
 def preset_turns_turret(core, settings, group: str, preset: str) -> bool:
     """Whether applying the preset would turn the objective turret (see the module docstring)."""
+    from microscope_control.hardware.objective_change import preset_changes_device
+
     slider = (settings or {}).get("obj_slider")
-    contents = preset_settings(core, group, preset)
     if (
-        contents is not None
-        and isinstance(slider, (list, tuple))
+        isinstance(slider, (list, tuple))
         and len(slider) == 2
         and all(isinstance(x, str) and x for x in slider)
     ):
-        for device, prop, value in contents:
-            if device == slider[0] and prop == slider[1]:
-                try:
-                    current = str(core.get_property(slider[0], slider[1]))
-                except Exception:
-                    return True
-                return value != current
-        return False
+        changes = preset_changes_device(core, group, preset, slider[0], slider[1])
+        if changes is not None:
+            return changes
     _, motorized = preset_objective(settings, group, preset)
     return bool(motorized)
 
