@@ -1956,8 +1956,9 @@ change". Replies:
   `previous_objective_id`, `from_immersion`, `to_immersion`, `z_um`, `z_before_um`, `retracted`,
   `message`, `medium_change`, `retract_usable`, `retract_z_um` and `retract_problems`.
 - `MEDIUM:<json>`: the immersion changes (air, water, oil) and `--pause-for-medium` was sent. Z
-  is retracted and the turret has not turned. Send the command again with `--medium-confirmed`
-  once the medium is added or cleaned; Z returns from the position before the first call.
+  is retracted (only when a safe retract Z is configured) and the turret has not turned. Send the
+  command again with `--medium-confirmed` once the medium is added or cleaned; Z returns from the
+  position before the first call.
 - `CONFIRM:<json>`: no usable safe retract Z (`stage.focus.objective_change_z_um` missing or
   outside `stage.limits.z_um`, or no `z_stage` or `retract_sign`; listed in `retract_problems`).
   Nothing moved. Send the command again with `--clearance-confirmed` once the person has moved
