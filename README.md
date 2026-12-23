@@ -908,6 +908,8 @@ change). The request takes `interactive` (a person can answer), `confirmed` and
   focus offsets. Without one it applies the preset and never moves Z.
 - A set that is not interactive proceeds only when the safe retract Z is usable and no immersion
   changes; otherwise it is refused with an `error` naming the missing key.
+- A set with `"allow_turret": false` (QPSC's silent sync of labeling presets, including the one on
+  connect) is refused whenever the preset turns the turret.
 - A failure after something moved adds `moved: true`; the `error` says where Z and the turret are.
 
 When Micro-Manager reports pixel size 0, GETPXSZ also logs (once per state) every pixel-size

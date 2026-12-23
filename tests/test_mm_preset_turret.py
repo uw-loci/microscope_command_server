@@ -258,3 +258,16 @@ def test_a_plan_moves_nothing():
     reply = call(hardware(core, settings()), action="plan")
     assert reply["turns_turret"] and reply["confirm_needed"] and reply["applied"] is False
     assert core.moves() == []
+
+
+def test_a_silent_sync_never_turns_the_turret_even_with_a_retract_z():
+    core = FakeCore()
+    reply = call(hardware(core, settings(motorized=False)), allow_turret=False)
+    assert reply["applied"] is False and "turns the objective turret" in reply["error"]
+    assert core.moves() == []
+
+
+def test_a_silent_sync_of_a_labeling_preset_is_applied():
+    core = FakeCore()
+    reply = call(hardware(core, settings()), group="Label", preset="20x", allow_turret=False)
+    assert reply["applied"]

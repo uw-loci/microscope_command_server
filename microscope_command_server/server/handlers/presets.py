@@ -8,7 +8,7 @@ Micro-Manager configuration calls them, so nothing here assumes a name.
 
 Request: 4-byte big-endian length + UTF-8 JSON
     {"action": "get" | "set" | "plan", "group": str, "preset": str,
-     "interactive": bool, "confirmed": bool, "medium_confirmed": bool}
+     "interactive": bool, "confirmed": bool, "medium_confirmed": bool, "allow_turret": bool}
 Reply: 4-byte big-endian length + UTF-8 JSON
     {"group", "preset", "current", "group_exists", "preset_exists",
      "groups" (when the group is missing), "presets" (the group's presets),
@@ -24,7 +24,9 @@ owns it is declared ``motorized`` (true, or the key missing). Such a preset runs
 objective-change sequence: retract first, or without a usable safe retract Z nothing moves
 until a person confirms. ``plan`` moves nothing and says what a set would do. An
 ``interactive`` set that turns the turret and is not ``confirmed`` replies confirm_needed;
-a set that is not interactive is refused when a person would be needed. Any set is refused
+a set that is not interactive is refused when a person would be needed, and a set with
+``allow_turret`` false (QPSC's silent labeling-preset sync, also on connect) is refused whenever the
+preset turns the turret. Any set is refused
 while an acquisition runs or before the connection is configured.
 """
 
@@ -131,6 +133,7 @@ def apply_preset(
     confirmed: bool = False,
     medium_confirmed: bool = False,
     plan_only: bool = False,
+    allow_turret: bool = True,
 ) -> dict:
     """Apply ``preset`` of ``group`` if both exist; report before and after.
 
@@ -160,6 +163,13 @@ def apply_preset(
     report["turns_turret"] = turns
     objective, _ = preset_objective(settings, group, preset)
     report["objective"] = objective
+    if turns and not allow_turret and not plan_only:
+        report["applied"] = False
+        report["error"] = (
+            f"Micro-Manager preset [{group}] '{preset}' turns the objective turret, so it is not "
+            "applied without a person; choose the objective in QPSC to change it"
+        )
+        return report
     if turns:
         try:
             if plan_only or (interactive and not confirmed):
@@ -253,6 +263,7 @@ def handle_mmpreset(conn, client, hardware, settings, **kwargs):
                 confirmed=bool(request.get("confirmed", False)),
                 medium_confirmed=bool(request.get("medium_confirmed", False)),
                 plan_only=action == "plan",
+                allow_turret=bool(request.get("allow_turret", True)),
             )
             if report.get("applied"):
                 logger.info(
