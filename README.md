@@ -891,6 +891,25 @@ field) while an acquisition thread runs or before CONFIG, because a preset can t
 turret. QPSC uses it to keep Micro-Manager's objective preset in step with the objective chosen
 in QPSC (`mm_preset` in the microscope YAML). Implementation: `server/handlers/presets.py`.
 
+A preset that turns the objective turret runs inside the objective change (`OBJSWAP` below). It
+turns the turret when its Micro-Manager settings change the `obj_slider` device; when those
+settings cannot be read, or no `obj_slider` is configured, when the objective that owns it is
+`motorized: true` (or has no `motorized` key). Presets that do not (the LC-PolScope's labeling
+presets) are applied as before. For a turret preset the reply adds `turns_turret`, `objective`,
+and either `confirm_needed` with `confirm` (what the change will do: the retract Z, or why there
+is none, and any immersion change; nothing has moved) or `objective_change` (the completed
+change). The request takes `interactive` (a person can answer), `confirmed` and
+`medium_confirmed`:
+
+- `"action": "plan"` moves nothing and reports what a set would do.
+- An interactive set that is not `confirmed` replies `confirm_needed`; QPSC asks the person and
+  sends the set again with `confirmed`.
+- A confirmed set with a usable safe retract Z retracts, applies the preset, then moves Z by the
+  focus offsets. Without one it applies the preset and never moves Z.
+- A set that is not interactive proceeds only when the safe retract Z is usable and no immersion
+  changes; otherwise it is refused with an `error` naming the missing key.
+- A failure after something moved adds `moved: true`; the `error` says where Z and the turret are.
+
 When Micro-Manager reports pixel size 0, GETPXSZ also logs (once per state) every pixel-size
 preset with the properties it needs and their current values, e.g.
 `'20x 0.4 ORYX' needs DObjective.Label=20x (now 4x) <- differs`.
@@ -1925,7 +1944,8 @@ and the `LCREADY` read.
 ### Changing the objective (`OBJSWAP`)
 
 `OBJSWAP` changes the objective on a motorized turret. The message is
-`--objective <id> [--pause-for-medium] [--medium-confirmed]` followed by `ENDOFSTR`. The server
+`--objective <id> [--pause-for-medium] [--medium-confirmed] [--clearance-confirmed]` followed by
+`ENDOFSTR`; `--pause-for-medium` means a person can answer questions. The server
 retracts Z to `stage.focus.objective_change_z_um` (only when Z is not already further retracted),
 turns the turret (`obj_slider`) to the objective's `turret_label`, reads the turret back, then
 moves Z by the objectives' `focus_offset_um` or leaves it retracted. The config keys and how to
@@ -1933,20 +1953,28 @@ measure them are in `microscope_configurations/LLM_CONFIG_GUIDE.md`, "Motorized 
 change". Replies:
 
 - `SUCCESS:<json>`: changed, or already in place. The JSON has `status`, `objective_id`,
-  `previous_objective_id`, `from_immersion`, `to_immersion`, `z_um`, `z_before_um`, `retracted`
-  and `message`.
+  `previous_objective_id`, `from_immersion`, `to_immersion`, `z_um`, `z_before_um`, `retracted`,
+  `message`, `medium_change`, `retract_usable`, `retract_z_um` and `retract_problems`.
 - `MEDIUM:<json>`: the immersion changes (air, water, oil) and `--pause-for-medium` was sent. Z
   is retracted and the turret has not turned. Send the command again with `--medium-confirmed`
   once the medium is added or cleaned; Z returns from the position before the first call.
-- `FAILED:refused: <message>`: nothing moved. A config value is missing or invalid (the message
-  names it), the objective is unknown, the server is not configured, or the immersion changes and
-  `--pause-for-medium` was not sent (a script cannot change immersion).
+- `CONFIRM:<json>`: no usable safe retract Z (`stage.focus.objective_change_z_um` missing or
+  outside `stage.limits.z_um`, or no `z_stage` or `retract_sign`; listed in `retract_problems`).
+  Nothing moved. Send the command again with `--clearance-confirmed` once the person has moved
+  the stage or objective by hand so every objective clears the slide (and `--medium-confirmed`
+  when `medium_change` is true). The server then turns the turret only: Z is never commanded and
+  no focus offsets are applied, so the person refocuses.
+- `FAILED:refused: <message>`: nothing moved. `obj_slider`, the objective, its `turret_label` or
+  its `immersion` is missing or invalid (the message names it), the server is not configured, or
+  no person is present (`--pause-for-medium` not sent) for an immersion change or a missing safe
+  retract Z.
 - `FAILED:moved: <message>`: something moved and then failed. The message says whether Z is
   retracted and what the turret reads. The focus device is restored, and a failed return move
   goes back to the retract Z.
 - `FAILED:busy: ...`: an acquisition is running.
 
-After a change, `objective_in_use` in the server's settings names the new objective. A `RECONFG`
+After a completed change (not while waiting for a confirmation), `objective_in_use` in the
+server's settings names the new objective. A `RECONFG`
 reloads the YAML and clears it. `STRMAFZ` uses it when it has to infer the objective from the camera
 pixel size and two or more objectives share that pixel size (for example a water and an oil 40x).
 If `objective_in_use` is not set, or does not name one of those objectives, the objective is left

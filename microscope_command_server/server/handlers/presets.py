@@ -7,14 +7,25 @@ never changes). Generic on purpose: group and preset names are whatever a lab's
 Micro-Manager configuration calls them, so nothing here assumes a name.
 
 Request: 4-byte big-endian length + UTF-8 JSON
-    {"action": "get" | "set", "group": str, "preset": str}
+    {"action": "get" | "set" | "plan", "group": str, "preset": str,
+     "interactive": bool, "confirmed": bool, "medium_confirmed": bool}
 Reply: 4-byte big-endian length + UTF-8 JSON
     {"group", "preset", "current", "group_exists", "preset_exists",
      "groups" (when the group is missing), "presets" (the group's presets),
-     "applied" (set only), "pixel_size_um" (after a set), "error" (on refusal)}
+     "applied" (set only), "pixel_size_um" (after a set), "error" (on refusal),
+     "turns_turret" (set/plan), "objective" (the objective whose mm_preset it is),
+     "confirm_needed" + "confirm" (an ObjectiveChangeResult dict, status confirm_needed or
+     medium_needed), "objective_change" (the result of a completed change), "moved" (a
+     failure after something moved)}
 
-A set is refused while an acquisition runs or before the connection is configured: a
-preset can move a motorized turret.
+A preset turns the turret when Micro-Manager's preset settings change the obj_slider device;
+when its settings cannot be read (or no obj_slider is configured), when the objective that
+owns it is declared ``motorized`` (true, or the key missing). Such a preset runs inside the
+objective-change sequence: retract first, or without a usable safe retract Z nothing moves
+until a person confirms. ``plan`` moves nothing and says what a set would do. An
+``interactive`` set that turns the turret and is not ``confirmed`` replies confirm_needed;
+a set that is not interactive is refused when a person would be needed. Any set is refused
+while an acquisition runs or before the connection is configured.
 """
 
 import json
@@ -52,9 +63,87 @@ def preset_report(core, group: str, preset: str) -> dict:
     return report
 
 
-def apply_preset(hardware, group: str, preset: str) -> dict:
-    """Apply ``preset`` of ``group`` if both exist; report before and after."""
+def preset_objective(settings, group: str, preset: str):
+    """The objective whose ``mm_preset`` is ``group``/``preset``, and its ``motorized`` flag.
+
+    Returns:
+        (objective id or None, motorized): motorized is True when the key is missing, None when
+        no objective owns the preset.
+    """
+    for obj in ((settings or {}).get("hardware") or {}).get("objectives") or []:
+        entry = obj.get("mm_preset") if isinstance(obj, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("group")) == group and str(entry.get("preset")) == preset:
+            motorized = entry.get("motorized")
+            return obj.get("id"), True if not isinstance(motorized, bool) else motorized
+    return None, None
+
+
+def preset_settings(core, group: str, preset: str):
+    """The (device, property, value) settings of a preset, or None when they cannot be read."""
+    try:
+        data = core.get_config_data(group, preset)
+        out = []
+        for i in range(int(data.size())):
+            setting = data.get_setting(i)
+            out.append(
+                (
+                    str(setting.get_device_label()),
+                    str(setting.get_property_name()),
+                    str(setting.get_property_value()),
+                )
+            )
+        return out
+    except Exception as exc:
+        logger.info("MMPRESET: settings of [%s] '%s' not readable: %s", group, preset, exc)
+        return None
+
+
+def preset_turns_turret(core, settings, group: str, preset: str) -> bool:
+    """Whether applying the preset would turn the objective turret (see the module docstring)."""
+    slider = (settings or {}).get("obj_slider")
+    contents = preset_settings(core, group, preset)
+    if (
+        contents is not None
+        and isinstance(slider, (list, tuple))
+        and len(slider) == 2
+        and all(isinstance(x, str) and x for x in slider)
+    ):
+        for device, prop, value in contents:
+            if device == slider[0] and prop == slider[1]:
+                try:
+                    current = str(core.get_property(slider[0], slider[1]))
+                except Exception:
+                    return True
+                return value != current
+        return False
+    _, motorized = preset_objective(settings, group, preset)
+    return bool(motorized)
+
+
+def apply_preset(
+    hardware,
+    group: str,
+    preset: str,
+    *,
+    interactive: bool = False,
+    confirmed: bool = False,
+    medium_confirmed: bool = False,
+    plan_only: bool = False,
+) -> dict:
+    """Apply ``preset`` of ``group`` if both exist; report before and after.
+
+    A preset that turns the turret runs inside the objective-change sequence (see the module
+    docstring); ``plan_only`` moves nothing and reports what a set would do.
+    """
+    from microscope_control.hardware.objective_change import (
+        ObjectiveChangeFailed,
+        ObjectiveChangeRefused,
+    )
+
     core = hardware.core
+    settings = getattr(hardware, "settings", None)
     report = preset_report(core, group, preset)
     if not report["preset_exists"]:
         report["applied"] = False
@@ -67,7 +156,43 @@ def apply_preset(hardware, group: str, preset: str) -> dict:
     if report.get("current") == preset:
         report["applied"] = False
         return report
-    hardware.apply_config_preset(group, preset)
+    turns = preset_turns_turret(core, settings, group, preset)
+    report["turns_turret"] = turns
+    objective, _ = preset_objective(settings, group, preset)
+    report["objective"] = objective
+    if turns:
+        try:
+            if plan_only or (interactive and not confirmed):
+                result = hardware.preview_objective_change(objective, group, preset)
+            else:
+                result = hardware.change_objective_by_preset(
+                    group,
+                    preset,
+                    objective,
+                    pause_for_medium=interactive,
+                    clearance_confirmed=confirmed,
+                    medium_confirmed=medium_confirmed,
+                )
+        except ObjectiveChangeRefused as exc:
+            report["applied"] = False
+            report["error"] = str(exc)
+            return report
+        except ObjectiveChangeFailed as exc:
+            report["applied"] = False
+            report["moved"] = True
+            report["error"] = str(exc)
+            return report
+        if result.status in ("confirm_needed", "medium_needed"):
+            report["applied"] = False
+            report["confirm_needed"] = True
+            report["confirm"] = result.to_dict()
+            return report
+        report["objective_change"] = result.to_dict()
+    elif plan_only:
+        report["applied"] = False
+        return report
+    else:
+        hardware.apply_config_preset(group, preset)
     report["applied"] = True
     report["previous"] = report.get("current")
     try:
@@ -105,7 +230,7 @@ def handle_mmpreset(conn, client, hardware, settings, **kwargs):
         thread = kwargs.get("acquisition_thread")
         if not group:
             report = {"error": "no group named"}
-        elif action == "set" and not kwargs.get("server_configured", False):
+        elif action in ("set", "plan") and not kwargs.get("server_configured", False):
             report = {
                 "group": group,
                 "preset": preset,
@@ -119,8 +244,16 @@ def handle_mmpreset(conn, client, hardware, settings, **kwargs):
                 "applied": False,
                 "error": "an acquisition is running; the preset was not changed",
             }
-        elif action == "set":
-            report = apply_preset(hardware, group, preset)
+        elif action in ("set", "plan"):
+            report = apply_preset(
+                hardware,
+                group,
+                preset,
+                interactive=bool(request.get("interactive", False)),
+                confirmed=bool(request.get("confirmed", False)),
+                medium_confirmed=bool(request.get("medium_confirmed", False)),
+                plan_only=action == "plan",
+            )
             if report.get("applied"):
                 logger.info(
                     "MMPRESET: [%s] '%s' -> '%s' (pixel size now %s um)",
