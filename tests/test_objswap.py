@@ -300,3 +300,31 @@ def test_with_no_active_profile_the_reply_says_the_lamp_was_left_alone():
     )
     assert body["profile_applied"] is None
     assert "No acquisition profile is active" in body["profile_message"]
+
+
+@needs_ows3
+def test_the_confirm_reply_says_which_way_z_moves_away_from_the_sample():
+    body = json.loads(
+        call(
+            make_hardware(without_retract_z(), FakeCore()),
+            "--objective 0.75NA_AIR_20x --pause-for-medium",
+        )[len("CONFIRM:") :]
+    )
+    # config_OWS3.yml: retract_sign negative (lower Z is away from the sample).
+    assert body["retract_sign"] == "negative"
+    assert "a lower Z moves the objective away from the sample" in body["message"]
+    assert "lower the stage" not in body["message"].lower()
+
+
+@needs_ows3
+def test_a_retract_that_stops_short_replies_moved_with_the_turret_not_turned():
+    class Stalling(FakeCore):
+        def set_position(self, z):
+            self.calls.append(("set_position", z))
+            self.z = 900.0
+
+    core = Stalling()
+    reply = call(make_hardware(ows3_with_test_values(), core), "--objective 0.75NA_AIR_20x")
+    assert reply.startswith("FAILED:moved:")
+    assert "900.0" in reply and "turret was not turned" in reply
+    assert [c for c in core.moves() if c[0] == "set_property"] == []

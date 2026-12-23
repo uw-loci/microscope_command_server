@@ -1964,15 +1964,20 @@ change". Replies:
 - `CONFIRM:<json>`: no usable safe retract Z (`stage.focus.objective_change_z_um` missing or
   outside `stage.limits.z_um`, or no `z_stage` or `retract_sign`; listed in `retract_problems`).
   Nothing moved. Send the command again with `--clearance-confirmed` once the person has moved
-  the stage or objective by hand so every objective clears the slide (and `--medium-confirmed`
-  when `medium_change` is true). The server then turns the turret only: Z is never commanded and
-  no focus offsets are applied, so the person refocuses.
+  the focus by hand, away from the sample, so every objective clears the slide (and
+  `--medium-confirmed` when `medium_change` is true). The message and `retract_sign` say which way
+  that is in Z ("On this microscope, a lower Z moves the objective away from the sample", from
+  `stage.focus.retract_sign`), or that the direction is not configured. The server then turns the
+  turret only: Z is never commanded and no focus offsets are applied, so the person refocuses.
 - `FAILED:refused: <message>`: nothing moved. `obj_slider`, the objective, its `turret_label` or
   its `immersion` is missing or invalid (the message names it), the server is not configured, or
   no person is present (`--pause-for-medium` not sent) for an immersion change or a missing safe
   retract Z.
 - `FAILED:moved: <message>`: something moved and then failed. The message says whether Z is
-  retracted and what the turret reads. The focus device is restored, and a failed return move
+  retracted and what the turret reads. Z is read back after the retract: when it does not read
+  at or beyond the retract Z on the retract side (a drive that stalls, is limited or returns
+  early), or cannot be read, the reply is `FAILED:moved` with that Z and the turret is not
+  turned. The focus device is restored, and a failed return move
   goes back to the retract Z.
 - `FAILED:busy: ...`: an acquisition is running.
 

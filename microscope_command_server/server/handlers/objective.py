@@ -2,8 +2,8 @@
 
 Request: text message, ``--objective <id> [--pause-for-medium] [--medium-confirmed]
 [--clearance-confirmed]`` followed by ENDOFSTR. ``--pause-for-medium`` says a person can answer
-questions; ``--clearance-confirmed`` says that person has moved Z by hand so every objective
-clears the slide (only asked when no usable safe retract Z is configured).
+questions; ``--clearance-confirmed`` says that person has moved the focus by hand, away from
+the sample, so every objective clears the slide (only asked when no usable safe retract Z is configured).
 
 Replies (UTF-8 text):
     SUCCESS:<json>   changed or already in place; the JSON is ObjectiveChangeResult
