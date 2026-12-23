@@ -1975,9 +1975,10 @@ change". Replies:
   retract Z.
 - `FAILED:moved: <message>`: something moved and then failed. The message says whether Z is
   retracted and what the turret reads. Z is read back after the retract: when it does not read
-  at or beyond the retract Z on the retract side (a drive that stalls, is limited or returns
-  early), or cannot be read, the reply is `FAILED:moved` with that Z and the turret is not
-  turned. The focus device is restored, and a failed return move
+  at or beyond the retract Z on the retract side, or short of it by no more than the optional
+  `stage.focus.objective_change_z_tolerance_um` (a drive that stalls, is limited or returns
+  early), or cannot be read, the reply is `FAILED:moved` with that Z, the retract Z and the
+  difference, and the turret is not turned. The focus device is restored, and a failed return move
   goes back to the retract Z.
 - `FAILED:busy: ...`: an acquisition is running.
 
