@@ -899,7 +899,7 @@ presets) are applied as before. For a turret preset the reply adds `turns_turret
 and either `confirm_needed` with `confirm` (what the change will do: the retract Z, or why there
 is none, and any immersion change; nothing has moved) or `objective_change` (the completed
 change). The request takes `interactive` (a person can answer), `confirmed` and
-`medium_confirmed`:
+`medium_confirmed`, and `allow_turret` (default `true`):
 
 - `"action": "plan"` moves nothing and reports what a set would do.
 - An interactive set that is not `confirmed` replies `confirm_needed`; QPSC asks the person and
