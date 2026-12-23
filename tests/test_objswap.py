@@ -137,6 +137,7 @@ def test_the_message_is_parsed():
         "objective": "1.3NA_OIL_40x",
         "pause_for_medium": True,
         "medium_confirmed": False,
+        "clearance_confirmed": False,
     }
     req = parse_objswap_message("--medium-confirmed --objective 0.5NA_AIR_10x")
     assert req["objective"] == "0.5NA_AIR_10x" and req["medium_confirmed"]
@@ -161,8 +162,9 @@ def test_the_real_ows3_config_is_refused_naming_the_missing_keys():
     core = FakeCore()
     reply = call(make_hardware(load_ows3(), core), "--objective 0.75NA_AIR_20x")
     assert reply.startswith("FAILED:refused:")
-    if load_ows3()["stage"]["focus"].get("objective_change_z_um") is None:
-        assert "objective_change_z_um" in reply
+    target = next(o for o in load_ows3()["hardware"]["objectives"] if o["id"] == "0.75NA_AIR_20x")
+    if target.get("turret_label") in (None, ""):
+        assert "turret_label" in reply
     assert core.moves() == []
 
 
@@ -218,3 +220,53 @@ def test_a_turret_failure_replies_with_where_the_scope_was_left():
     assert reply.startswith("FAILED:moved:")
     assert "Z is retracted at 100.0 um" in reply
     assert core.z == TEST_ONLY_RETRACT_Z
+
+
+def without_retract_z():
+    settings = ows3_with_test_values()
+    del settings["stage"]["focus"]["objective_change_z_um"]
+    return settings
+
+
+@needs_ows3
+def test_the_real_ows3_config_asks_a_person_and_moves_nothing():
+    if load_ows3()["stage"]["focus"].get("objective_change_z_um") is not None:
+        pytest.skip("config_OWS3.yml has a retract Z now")
+    settings = load_ows3()
+    for obj in settings["hardware"]["objectives"]:
+        obj.update(TEST_ONLY.get(obj["id"], {}))
+    settings["obj_slider"] = ["Nosepiece", "Label"]
+    core = FakeCore()
+    reply = call(make_hardware(settings, core), "--objective 0.75NA_AIR_20x --pause-for-medium")
+    assert reply.startswith("CONFIRM:")
+    body = json.loads(reply[len("CONFIRM:") :])
+    assert body["status"] == "confirm_needed" and not body["retract_usable"]
+    assert any("objective_change_z_um" in p for p in body["retract_problems"])
+    assert core.moves() == []
+
+
+@needs_ows3
+def test_without_a_retract_z_a_script_is_refused_naming_the_key():
+    core = FakeCore()
+    reply = call(make_hardware(without_retract_z(), core), "--objective 0.75NA_AIR_20x")
+    assert reply.startswith("FAILED:refused:") and "objective_change_z_um" in reply
+    assert core.moves() == []
+
+
+@needs_ows3
+def test_a_confirmed_change_without_a_retract_z_turns_the_turret_only():
+    core = FakeCore()
+    hw = make_hardware(without_retract_z(), core)
+    reply = call(hw, "--objective 0.75NA_AIR_20x --pause-for-medium --clearance-confirmed")
+    assert reply.startswith("SUCCESS:")
+    assert core.moves() == [("set_property", "Nosepiece", "Label", "3-")]
+    assert core.z == 1500.0
+    assert hw.settings["objective_in_use"] == "0.75NA_AIR_20x"
+
+
+@needs_ows3
+def test_nothing_is_recorded_while_waiting_for_the_person():
+    core = FakeCore()
+    hw = make_hardware(without_retract_z(), core)
+    call(hw, "--objective 0.75NA_AIR_20x --pause-for-medium")
+    assert "objective_in_use" not in hw.settings
